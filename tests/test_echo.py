@@ -2,7 +2,8 @@ import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from conch_device.echo import ECHO_FRAMES, Echo, server_hello, settings_answer
+from conch_device.board import server_hello, settings_answer
+from conch_device.echo import ECHO_FRAMES, Echo
 from conch_device.echo_app import create_echo_app
 
 HELLO = {

@@ -10,8 +10,10 @@ It is made for ESP32-S3 boards that run the stock open [XiaoZhi firmware](https:
 
 Early. Started in December 2026.
 
-- **Works today:** an echo test. The board connects to this server with no sign-up code, and hears its own microphone played back. Tried on one real board, a Spotpear ESP32S3-MAX35-TV, with its factory firmware.
-- **Not done yet:** everything else. Speech to text, the game, and the game's voices.
+- **Works today,** tried on one real board (a Spotpear ESP32S3-MAX35-TV with its factory firmware):
+  - An echo test. The board connects to this server with no sign-up code, and hears its own microphone played back.
+  - Listening. The board's speech is turned into text and shown on its screen.
+- **Not done yet:** the game and the game's voices.
 
 ## How the board finds this server
 
@@ -38,6 +40,22 @@ uv run uvicorn --factory conch_device.echo_app:create_echo_app --host 0.0.0.0 --
 4. Wake it and talk for three seconds. It plays your voice back.
 
 The echo server accepts any board that reaches it. Never run it on a public server.
+
+## Listening test
+
+The board's speech goes to the same live speech-to-text session the Conch website uses, and each finished line is shown on the board's screen. The player is a guest: a new player each time, with no saved game.
+
+This needs the hosted Conch backend, which is a separate, closed-source service. Three settings, all required:
+
+- `CONCH_API_URL`: the Conch backend's address.
+- `CONCH_PHONE_SECRET`: the secret Conch signs guests in with.
+- `LISTEN_SILENCE_SECONDS`: how long a board may say nothing before it is hung up on. Listening is paid for while it is open, so there is no default.
+
+```
+uv run uvicorn --factory conch_device.app:app_from_environment --host 0.0.0.0 --port 8090 --env-file .env
+```
+
+Anyone who can reach this server gets a guest and listening time on that Conch account. Until boards are paired to accounts, run it on a private network only.
 
 ## Tests
 
