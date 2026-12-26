@@ -37,9 +37,13 @@ class Guest:
     access_token: str
     # The adventures this player is offered, in Conch's order.
     adventure_ids: tuple[str, ...]
-    # The unfinished game of a board that said who it is. A guest has none.
-    saved_game_id: str | None = None
-    saved_adventure_id: str | None = None
+    # The games a board that said who it is left unfinished, as pairs of
+    # adventure and game, one for an adventure. A guest has none.
+    saved: tuple[tuple[str, str], ...] = ()
+
+    def saved_in(self, adventure_id: str) -> str | None:
+        """The game this player left unfinished in the adventure, if any."""
+        return dict(self.saved).get(adventure_id)
 
 
 @dataclass(frozen=True)
@@ -122,15 +126,16 @@ class Conch:
             for adventure in adventures or []
             if isinstance(adventure, dict) and isinstance(adventure.get("id"), str)
         )
-        saved = answer.get("saved_game") if isinstance(answer, dict) else None
-        saved = saved if isinstance(saved, dict) else {}
-        game, adventure = saved.get("id"), saved.get("adventure_id")
-        known = isinstance(game, str) and isinstance(adventure, str)
+        games = answer.get("saved_games") if isinstance(answer, dict) else None
+        latest: dict[str, str] = {}
+        for game in games or []:  # newest first: an adventure's first is kept
+            if not isinstance(game, dict):
+                continue
+            adventure, save = game.get("adventure_id"), game.get("id")
+            if isinstance(adventure, str) and isinstance(save, str):
+                latest.setdefault(adventure, save)
         return Guest(
-            _field(answer, "access_token", "sign-in"),
-            ids,
-            saved_game_id=game if known else None,
-            saved_adventure_id=adventure if known else None,
+            _field(answer, "access_token", "sign-in"), ids, tuple(latest.items())
         )
 
     async def lobby(self, guest: Guest) -> str:

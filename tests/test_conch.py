@@ -240,18 +240,22 @@ async def test_a_board_with_its_own_code_signs_in_as_itself_and_finds_its_game()
             json={
                 "access_token": "tok",
                 "adventures": [{"id": "adv-1"}],
-                "saved_game": {
-                    "id": "game-7",
-                    "adventure_id": "adv-1",
-                    "place": "Hall",
-                },
+                # Newest first: an adventure's latest game is the one kept.
+                "saved_games": [
+                    {"id": "game-7", "adventure_id": "adv-1"},
+                    {"id": "game-3", "adventure_id": "adv-far"},
+                    {"id": "game-1", "adventure_id": "adv-1"},
+                    {"id": 5},
+                ],
             },
         )
 
     player = await _conch(handler).sign_in("c" * 64)
     assert player == Guest(
-        "tok", ("adv-1",), saved_game_id="game-7", saved_adventure_id="adv-1"
+        "tok", ("adv-1",), saved=(("adv-1", "game-7"), ("adv-far", "game-3"))
     )
+    assert player.saved_in("adv-far") == "game-3"
+    assert player.saved_in("adv-new") is None
 
 
 async def test_a_saved_game_is_picked_up_not_started_again():

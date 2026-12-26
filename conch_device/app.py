@@ -39,7 +39,7 @@ def create_app(
     board_answer_seconds: float = BOARD_ANSWER_SECONDS,
 ) -> FastAPI:
     app = FastAPI(title="Conch Device", docs_url=None, redoc_url=None, openapi_url=None)
-    add_settings_route(app)
+    add_settings_route(app, settings.time_zone)
 
     @app.websocket(SOCKET_PATH)
     async def device(socket: WebSocket) -> None:

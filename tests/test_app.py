@@ -1,5 +1,6 @@
 import asyncio
 import json
+from zoneinfo import ZoneInfo
 
 import pytest
 from fastapi.testclient import TestClient
@@ -67,8 +68,7 @@ class FakeConch:
         return Guest(
             "player-token",
             self._adventures,
-            saved_game_id=saved,
-            saved_adventure_id="adv-1" if saved else None,
+            saved=(("adv-1", saved),) if saved else (),
         )
 
     async def lobby(self, guest: Guest) -> str:
@@ -186,6 +186,7 @@ def _app(
         "https://site.example",
         listen_silence_seconds=silence,
         allowed_boards=allowed,
+        time_zone=ZoneInfo("Asia/Tokyo"),
     )
     app = create_app(
         settings,
@@ -211,6 +212,12 @@ def _spoken_until_stop(socket) -> tuple[list[dict], int]:
         else:
             messages.append(json.loads(message["text"]))
     return messages, packets
+
+
+def test_the_board_is_told_the_time_where_it_stands_not_where_the_server_is():
+    client, _ = _app(FakeConch(), [], [])
+    answer = client.post("/device/ota/", json={}).json()
+    assert answer["server_time"]["timezone_offset"] == 9 * 60  # Tokyo, all year
 
 
 def test_the_server_says_it_is_up():

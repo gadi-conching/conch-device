@@ -4,6 +4,7 @@ import os
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 _ANY_BOARD = "any"
 _BOARD_CODE = re.compile(r"[0-9a-f]{64}")
@@ -23,6 +24,10 @@ class Settings:
     # None: every board may. Play is paid for by whoever runs this server, so
     # a server that strangers can reach should keep a list.
     allowed_boards: frozenset[str] | None
+    # Where the boards are, for the clock on their screens: the board takes
+    # its time zone from this server, which may run on the far side of the
+    # world.
+    time_zone: ZoneInfo
 
 
 def load_settings(env: Mapping[str, str] = os.environ) -> Settings:
@@ -32,6 +37,7 @@ def load_settings(env: Mapping[str, str] = os.environ) -> Settings:
         conch_web_url=_required(env, "CONCH_WEB_URL").rstrip("/"),
         listen_silence_seconds=_seconds(env, "LISTEN_SILENCE_SECONDS"),
         allowed_boards=_boards(env, "ALLOWED_BOARDS"),
+        time_zone=_zone(env, "TIME_ZONE"),
     )
 
 
@@ -52,6 +58,14 @@ def _boards(env: Mapping[str, str], name: str) -> frozenset[str] | None:
             f'{name} must be "{_ANY_BOARD}" or board codes separated by commas'
         )
     return codes
+
+
+def _zone(env: Mapping[str, str], name: str) -> ZoneInfo:
+    raw = _required(env, name)
+    try:
+        return ZoneInfo(raw)
+    except (ZoneInfoNotFoundError, ValueError):
+        raise ValueError(f"{name} must be a time zone like Europe/Paris") from None
 
 
 def _seconds(env: Mapping[str, str], name: str) -> float:

@@ -4,7 +4,7 @@ Nothing here touches the network or the sound itself.
 """
 
 import json
-from datetime import datetime
+from datetime import datetime, tzinfo
 from typing import Any
 
 # The board records Opus at 16 kHz in 60 ms packets.
@@ -183,6 +183,8 @@ def firmware_version(body: bytes, user_agent: str) -> str:
     return user_agent.rpartition("/")[2] if "/" in user_agent else ""
 
 
-def utc_offset_minutes() -> int:
-    offset = datetime.now().astimezone().utcoffset()
+def utc_offset_minutes(zone: tzinfo | None = None) -> int:
+    """How far ahead of world time the clocks are in ``zone`` right now, or
+    where this server runs when no zone is given."""
+    offset = datetime.now(zone).astimezone(zone).utcoffset()
     return int(offset.total_seconds() // 60) if offset else 0

@@ -8,6 +8,7 @@ GOOD = {
     "CONCH_WEB_URL": "https://site.example/",
     "LISTEN_SILENCE_SECONDS": "45",
     "ALLOWED_BOARDS": "any",
+    "TIME_ZONE": "Asia/Tokyo",
 }
 
 
@@ -18,6 +19,7 @@ def test_settings_are_read_from_the_environment():
     assert settings.conch_web_url == "https://site.example"
     assert settings.listen_silence_seconds == 45
     assert settings.allowed_boards is None  # "any": every board may play
+    assert settings.time_zone.key == "Asia/Tokyo"
 
 
 @pytest.mark.parametrize("missing", list(GOOD))
@@ -42,3 +44,8 @@ def test_the_boards_that_may_play_can_be_listed():
 def test_a_list_of_boards_that_is_not_board_codes_is_refused(bad):
     with pytest.raises(ValueError, match="ALLOWED_BOARDS"):
         load_settings({**GOOD, "ALLOWED_BOARDS": bad})
+
+
+def test_a_time_zone_that_does_not_exist_is_refused():
+    with pytest.raises(ValueError, match="TIME_ZONE"):
+        load_settings({**GOOD, "TIME_ZONE": "Mars/Olympus"})

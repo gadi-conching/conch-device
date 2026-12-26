@@ -51,11 +51,12 @@ The echo server accepts any board that reaches it. Never run it on a public serv
 
 Wake the board and an adventure starts. The board's speech goes to the same live speech-to-text session the Conch website uses, each finished line is played as a turn, and the reply is spoken in the game's own voices. The player is a guest: a new player each time, with no saved game.
 
-This needs the hosted Conch backend, which is a separate, closed-source service. Five settings, all required:
+This needs the hosted Conch backend, which is a separate, closed-source service. Six settings, all required:
 
 - `CONCH_API_URL`: the Conch backend's address.
 - `CONCH_WEB_URL`: the Conch website's address. The short sounds for picking up, dropping and using things are fetched from it.
 - `ALLOWED_BOARDS`: who may play. `any` lets every board in, which is only right on a private network. Otherwise the codes of the boards that may, separated by commas. A board that is turned away has its code printed, so it can be added.
+- `TIME_ZONE`: where the boards are, like `Europe/Paris`. The board sets the clock on its screen from this server, which may run in another part of the world.
 - `CONCH_PHONE_SECRET`: the secret Conch signs guests in with.
 - `LISTEN_SILENCE_SECONDS`: how long a board may say nothing before it is hung up on. Listening is paid for while it is open, so there is no default.
 

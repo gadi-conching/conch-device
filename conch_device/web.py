@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import time
+from datetime import tzinfo
 from typing import Any
 
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
@@ -20,7 +21,7 @@ POLICY_VIOLATION = 1008
 SOCKET_PATH = "/device/ws"
 
 
-def add_settings_route(app: FastAPI) -> None:
+def add_settings_route(app: FastAPI, zone: tzinfo | None = None) -> None:
     """Answers the board's "where do I connect?" with this server's socket."""
 
     @app.get("/health")
@@ -41,7 +42,7 @@ def add_settings_route(app: FastAPI) -> None:
             "Board %s asked where to connect", request.headers.get("device-id", "?")
         )
         return settings_answer(
-            socket_url, version, int(time.time() * 1000), utc_offset_minutes()
+            socket_url, version, int(time.time() * 1000), utc_offset_minutes(zone)
         )
 
 

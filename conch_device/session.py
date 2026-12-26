@@ -285,8 +285,7 @@ class BoardSession:
 
     async def _adventure(self, guest: Guest, adventure_id: str, voices: str) -> None:
         """Play the adventure: the game the board left there, or a new one."""
-        mine = guest.saved_adventure_id == adventure_id
-        saved = guest.saved_game_id if mine else None
+        saved = guest.saved_in(adventure_id)
         if saved:
             await self._conch.take(guest, saved)
         game_id = saved or await self._conch.new_game(guest, adventure_id)
