@@ -75,6 +75,9 @@ class FakeConch:
         self._did("lobby")
         return LOBBY
 
+    async def take(self, guest: Guest, save_id: str) -> None:
+        self._did(f"take:{save_id}")
+
     async def listening_pass(self, guest: Guest) -> str:
         self._did("listening_pass")
         return "one-time-pass"
@@ -250,6 +253,7 @@ def test_waking_the_board_starts_a_game_and_speaks_its_opening():
         "sign_in",
         "voice_provider",
         "lobby",
+        "take:lobby-1",  # this sign-in holds the save, not an earlier one
         "host:Hi",  # waking the board is a hello to the host
         "new_game:adv-1",  # the adventure she opened
         "opening:game-9:some-voices",
@@ -398,7 +402,7 @@ def test_a_long_silence_ends_the_session():
 
 
 @pytest.mark.parametrize(
-    "step", ["voice_provider", "lobby", "new_game", "opening", "listening_pass"]
+    "step", ["voice_provider", "lobby", "take", "new_game", "opening", "listening_pass"]
 )
 def test_the_board_is_hung_up_on_when_conch_fails_mid_game(step):
     client, _ = _app(FakeConch(fails=step), [], [])
@@ -434,8 +438,9 @@ def test_the_host_speaks_first_and_opens_what_the_player_asks_for():
         "Good choice.",
         "A ship at dawn.",
     ]
-    assert conch.calls[2:7] == [
+    assert conch.calls[2:8] == [
         "lobby",
+        "take:lobby-1",
         "host:Hi",
         "listening_pass",
         "host:something at sea",
@@ -488,6 +493,9 @@ def test_a_board_that_says_who_it_is_carries_on_its_saved_game():
         _spoken_until_stop(socket)
     assert conch.boards == [board_code({k.lower(): v for k, v in KNOWN_BOARD.items()})]
     assert "opening:game-7:some-voices:resumed" in conch.calls
+    # A game left by an earlier sign-in is taken before it is played.
+    took = conch.calls.index("take:game-7")
+    assert took < conch.calls.index("opening:game-7:some-voices:resumed")
     assert not [call for call in conch.calls if call.startswith("new_game")]
 
 

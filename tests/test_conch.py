@@ -297,3 +297,21 @@ async def test_a_host_answer_that_opens_nothing_is_only_words():
     )
     conch = _conch(lambda request: httpx.Response(200, text=stream))
     assert [p async for p in conch.turn(GUEST, "lobby-1", "v", "what is there")] == []
+
+
+async def test_a_save_is_taken_for_this_sign_in():
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(f"{request.method} {request.url.path}")
+        assert request.headers["authorization"] == "Bearer player-token"
+        return httpx.Response(200, json={"claimed": True})
+
+    await _conch(handler).take(GUEST, "save-1")
+    assert seen == ["POST /api/adventure-states/save-1/play-claim"]
+
+
+async def test_a_save_that_cannot_be_taken_is_an_error():
+    conch = _conch(lambda request: httpx.Response(404, json={"detail": "nope"}))
+    with pytest.raises(ConchError, match="take"):
+        await conch.take(GUEST, "save-1")

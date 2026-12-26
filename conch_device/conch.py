@@ -126,6 +126,17 @@ class Conch:
         answer = await self._ask("lobby", "POST", "/api/dm/place", headers=_as(guest))
         return _field(answer, "adventure_state_id", "lobby")
 
+    async def take(self, guest: Guest, save_id: str) -> None:
+        """Make this sign-in the one playing a save. Conch lets one sign-in
+        at a time play a save, and every time a board connects it signs in
+        anew: without this, a save an earlier connection played is refused."""
+        await self._ask(
+            "take the save",
+            "POST",
+            f"/api/adventure-states/{save_id}/play-claim",
+            headers=_as(guest),
+        )
+
     async def listening_pass(self, guest: Guest) -> str:
         answer = await self._ask(
             "listening pass", "POST", "/api/stt/elevenlabs-token", headers=_as(guest)

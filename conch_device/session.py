@@ -64,6 +64,8 @@ class Game(Protocol):
 
     async def lobby(self, guest: Guest) -> str: ...
 
+    async def take(self, guest: Guest, save_id: str) -> None: ...
+
     async def new_game(self, guest: Guest, adventure_id: str) -> str: ...
 
     def opening(
@@ -170,6 +172,7 @@ class BoardSession:
         """Talk with the host in the lobby until she opens an adventure.
         Returns it, or None when the player went quiet first."""
         lobby = await self._conch.lobby(guest)
+        await self._conch.take(guest, lobby)
         self._opened = None
         # Waking the board is a hello: she answers it, so she speaks first.
         over, _ = await self._say(self._conch.turn(guest, lobby, voices, _HELLO))
@@ -181,6 +184,8 @@ class BoardSession:
         """Play the adventure: the game the board left there, or a new one."""
         mine = guest.saved_adventure_id == adventure_id
         saved = guest.saved_game_id if mine else None
+        if saved:
+            await self._conch.take(guest, saved)
         game_id = saved or await self._conch.new_game(guest, adventure_id)
         over, _ = await self._say(
             self._conch.opening(guest, game_id, voices, resumed=bool(saved))
