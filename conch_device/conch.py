@@ -1,20 +1,79 @@
-"""The two things the device server asks the hosted Conch backend for.
+"""What the device server asks the hosted Conch backend for.
 
 - ``POST /api/phone/session`` signs a player in. With no number it is a guest:
   a new player each time, with no saved game.
 - ``POST /api/stt/elevenlabs-token`` gives that player a single-use pass for
   one live speech-to-text session, so no speech key is kept here.
+- ``GET /api/settings/global`` names the voices that are live on Conch.
+- ``POST /api/adventure-states`` starts a game.
+- ``POST /api/adventures/logic/stream`` plays one step of it and streams the
+  reply: each sentence's text, then its sound as MP3. A plain action can come
+  as the name of a short sound instead.
 """
 
+import base64
+import binascii
+import json
+import uuid
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
 from typing import Any
 
 import httpx
 
-_TIMEOUT = httpx.Timeout(30, connect=10)
+_TIMEOUT = httpx.Timeout(60, connect=10)
 
 
 class ConchError(RuntimeError):
     """Conch refused a request or answered without what was asked for."""
+
+
+@dataclass(frozen=True)
+class Guest:
+    access_token: str
+    # The adventures this player is offered, in Conch's order.
+    adventure_ids: tuple[str, ...]
+    # The unfinished game of a board that said who it is. A guest has none.
+    saved_game_id: str | None = None
+
+
+@dataclass(frozen=True)
+class Spoken:
+    """One piece of a reply: its words and the same words as MP3 sound."""
+
+    text: str
+    mp3: bytes
+
+
+@dataclass(frozen=True)
+class Starting:
+    """A reply is on its way: its first words are known, their sound is not
+    made yet. Time to tell the board it is about to be spoken to."""
+
+
+@dataclass(frozen=True)
+class Effect:
+    """A short sound in place of a spoken line, for a plain action on
+    ``count`` things. ``kind`` is Conch's name for the sound."""
+
+    kind: str
+    count: int = 1
+
+
+@dataclass(frozen=True)
+class Unfinished:
+    """The player stopped mid-sentence. Conch did nothing with the words:
+    say them again in front of whatever the player says next."""
+
+    text: str
+
+
+@dataclass(frozen=True)
+class Ended:
+    """The adventure is over."""
+
+
+Part = Starting | Spoken | Effect | Unfinished | Ended
 
 
 class Conch:
@@ -26,27 +85,169 @@ class Conch:
     def at(cls, url: str, secret: str) -> "Conch":
         return cls(httpx.AsyncClient(base_url=url, timeout=_TIMEOUT), secret)
 
-    async def sign_in_guest(self) -> str:
-        """An access token for a new guest player."""
-        answer = await self._post(
+    async def sign_in(self, board: str | None = None) -> Guest:
+        """Sign a player in. With a board's code it is the same player every
+        time, with a game to come back to; without one, a new guest."""
+        answer = await self._ask(
             "sign-in",
+            "POST",
             "/api/phone/session",
-            json={"number": None},
+            json={"device": board} if board else {"number": None},
             headers={"X-Phone-Secret": self._secret},
         )
-        return _field(answer, "access_token", "sign-in")
+        adventures = answer.get("adventures") if isinstance(answer, dict) else None
+        ids = tuple(
+            adventure["id"]
+            for adventure in adventures or []
+            if isinstance(adventure, dict) and isinstance(adventure.get("id"), str)
+        )
+        saved = answer.get("saved_game") if isinstance(answer, dict) else None
+        saved_id = saved.get("id") if isinstance(saved, dict) else None
+        return Guest(
+            _field(answer, "access_token", "sign-in"),
+            ids,
+            saved_id if isinstance(saved_id, str) else None,
+        )
 
-    async def listening_pass(self, access_token: str) -> str:
-        answer = await self._post(
-            "listening pass",
-            "/api/stt/elevenlabs-token",
-            headers={"Authorization": f"Bearer {access_token}"},
+    async def listening_pass(self, guest: Guest) -> str:
+        answer = await self._ask(
+            "listening pass", "POST", "/api/stt/elevenlabs-token", headers=_as(guest)
         )
         return _field(answer, "token", "listening pass")
 
-    async def _post(self, step: str, path: str, **request: Any) -> Any:
+    async def voice_provider(self, guest: Guest) -> str:
+        """The voices Conch speaks with today. A player signed in this way is
+        on a plan with voice, so it is the plan-with-voice setting."""
+        answer = await self._ask(
+            "voice settings", "GET", "/api/settings/global", headers=_as(guest)
+        )
+        return _field(answer, "tts_provider_paid", "voice settings")
+
+    async def new_game(self, guest: Guest, adventure_id: str) -> str:
+        answer = await self._ask(
+            "new game",
+            "POST",
+            "/api/adventure-states",
+            json={"adventure_id": adventure_id},
+            headers=_as(guest),
+        )
+        return _field(answer, "id", "new game")
+
+    def opening(
+        self, guest: Guest, game_id: str, voice_provider: str, resumed: bool = False
+    ) -> AsyncIterator[Part]:
+        """The first lines of a game: its opening, or for a saved game a
+        short reminder of where the player stopped."""
+        kind = "RESUME_ADVENTURE" if resumed else "START_ADVENTURE"
+        return self._reply(
+            "opening",
+            guest,
+            game_id,
+            voice_provider,
+            {"request_type": kind, "engine_prologue": True},
+        )
+
+    def turn(
+        self, guest: Guest, game_id: str, voice_provider: str, text: str
+    ) -> AsyncIterator[Part]:
+        """Play what the player said out loud."""
+        return self._reply(
+            "turn", guest, game_id, voice_provider, {"text": text, "voice_input": True}
+        )
+
+    async def _reply(
+        self,
+        step: str,
+        guest: Guest,
+        game_id: str,
+        voice_provider: str,
+        body: dict[str, Any],
+    ) -> AsyncIterator[Part]:
+        request = {
+            "adventure_state_id": game_id,
+            "message_id": uuid.uuid4().hex,
+            "client": "device",
+            "providers": {"tts": voice_provider, "stt": "elevenlabs"},
+            "server_handoff": True,
+            **body,
+        }
+        texts: dict[int, str] = {}
         try:
-            response = await self._client.post(path, **request)
+            async with self._client.stream(
+                "POST",
+                "/api/adventures/logic/stream",
+                json=request,
+                headers=_as(guest),
+            ) as response:
+                if response.status_code != 200:
+                    raise ConchError(f"{step}: Conch answered {response.status_code}")
+                async for name, data in _events(response.aiter_lines()):
+                    if name == "sentence" and isinstance(data.get("index"), int):
+                        if not texts:
+                            yield Starting()
+                        texts[data["index"]] = str(data.get("text") or "").strip()
+                    elif name == "audio":
+                        spoken = await self._spoken(step, data, texts)
+                        if spoken:
+                            yield spoken
+                    elif name == "sfx" and isinstance(data.get("kind"), str):
+                        count = data.get("count")
+                        yield Effect(
+                            data["kind"], count if isinstance(count, int) else 1
+                        )
+                    elif name == "incomplete_input":
+                        yield Unfinished(str(data.get("text") or "").strip())
+                    elif name == "state" and data.get("is_completed"):
+                        yield Ended()
+                    elif name == "error":
+                        reason = data.get("code") or data.get("message") or "no details"
+                        raise ConchError(f"{step}: Conch refused it ({reason})")
+        except httpx.HTTPError as error:
+            raise ConchError(
+                f"{step}: lost Conch mid-reply ({type(error).__name__})"
+            ) from error
+
+    async def _spoken(
+        self, step: str, data: dict[str, Any], texts: dict[int, str]
+    ) -> Spoken | None:
+        """The clip an ``audio`` event carries, with the words it speaks.
+
+        None for a piece of a clip still arriving (never asked for here) and
+        for a sentence Conch could not voice.
+        """
+        first = data.get("sentence_index")
+        if not data.get("final") or not isinstance(first, int):
+            return None
+        if isinstance(data.get("data"), str):
+            try:
+                mp3 = base64.b64decode(data["data"], validate=True)
+            except binascii.Error as error:
+                raise ConchError(f"{step}: a clip was not readable") from error
+        elif isinstance(data.get("url"), str):
+            mp3 = await self._fetch(step, data["url"])
+        else:
+            return None
+        last = (
+            data.get("last_index") if isinstance(data.get("last_index"), int) else first
+        )
+        words = " ".join(texts[n] for n in range(first, last + 1) if texts.get(n))
+        return Spoken(words, mp3)
+
+    async def _fetch(self, step: str, url: str) -> bytes:
+        """A recorded clip, kept as a file. Asked without the player's token."""
+        try:
+            response = await self._client.get(url)
+        except httpx.HTTPError as error:
+            raise ConchError(
+                f"{step}: could not fetch a clip ({type(error).__name__})"
+            ) from error
+        if response.status_code != 200:
+            raise ConchError(f"{step}: a clip answered {response.status_code}")
+        return response.content
+
+    async def _ask(self, step: str, method: str, path: str, **request: Any) -> Any:
+        try:
+            response = await self._client.request(method, path, **request)
         except httpx.HTTPError as error:
             raise ConchError(
                 f"{step}: could not reach Conch ({type(error).__name__})"
@@ -57,6 +258,28 @@ class Conch:
             return response.json()
         except ValueError as error:
             raise ConchError(f"{step}: Conch's answer was not JSON") from error
+
+
+async def _events(
+    lines: AsyncIterator[str],
+) -> AsyncIterator[tuple[str, dict[str, Any]]]:
+    """Server-sent events as (name, data). Data that is not an object is skipped."""
+    name = ""
+    async for line in lines:
+        if line.startswith("event:"):
+            name = line.removeprefix("event:").strip()
+        elif line.startswith("data:") and name:
+            try:
+                data = json.loads(line.removeprefix("data:"))
+            except json.JSONDecodeError:
+                data = None
+            if isinstance(data, dict):
+                yield name, data
+            name = ""
+
+
+def _as(guest: Guest) -> dict[str, str]:
+    return {"Authorization": f"Bearer {guest.access_token}"}
 
 
 def _field(answer: Any, name: str, step: str) -> str:

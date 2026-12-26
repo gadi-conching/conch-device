@@ -13,7 +13,10 @@ Early. Started in December 2026.
 - **Works today,** tried on one real board (a Spotpear ESP32S3-MAX35-TV with its factory firmware):
   - An echo test. The board connects to this server with no sign-up code, and hears its own microphone played back.
   - Listening. The board's speech is turned into text and shown on its screen.
-- **Not done yet:** the game and the game's voices.
+  - Playing. Waking the board starts an adventure and its opening is spoken in the game's voices. What the player says is played as a turn and the reply is spoken back.
+- **Built, not yet tried on a board:** the short sounds for picking up, dropping and using things.
+- **Built, not yet tried on a board:** a board is the same player every time, so waking it carries on the game it left. It is told apart by its hardware address and the id its firmware keeps, blended into one code; neither is sent to Conch. A board that sends only one of the two plays as a guest and starts over.
+- **Not done yet:** choosing an adventure by voice (the first one Conch offers is played), starting a saved game over, cutting in, background sounds.
 
 ## How the board finds this server
 
@@ -41,13 +44,14 @@ uv run uvicorn --factory conch_device.echo_app:create_echo_app --host 0.0.0.0 --
 
 The echo server accepts any board that reaches it. Never run it on a public server.
 
-## Listening test
+## Playing
 
-The board's speech goes to the same live speech-to-text session the Conch website uses, and each finished line is shown on the board's screen. The player is a guest: a new player each time, with no saved game.
+Wake the board and an adventure starts. The board's speech goes to the same live speech-to-text session the Conch website uses, each finished line is played as a turn, and the reply is spoken in the game's own voices. The player is a guest: a new player each time, with no saved game.
 
-This needs the hosted Conch backend, which is a separate, closed-source service. Three settings, all required:
+This needs the hosted Conch backend, which is a separate, closed-source service. Four settings, all required:
 
 - `CONCH_API_URL`: the Conch backend's address.
+- `CONCH_WEB_URL`: the Conch website's address. The short sounds for picking up, dropping and using things are fetched from it.
 - `CONCH_PHONE_SECRET`: the secret Conch signs guests in with.
 - `LISTEN_SILENCE_SECONDS`: how long a board may say nothing before it is hung up on. Listening is paid for while it is open, so there is no default.
 
@@ -55,7 +59,7 @@ This needs the hosted Conch backend, which is a separate, closed-source service.
 uv run uvicorn --factory conch_device.app:app_from_environment --host 0.0.0.0 --port 8090 --env-file .env
 ```
 
-Anyone who can reach this server gets a guest and listening time on that Conch account. Until boards are paired to accounts, run it on a private network only.
+Anyone who can reach this server gets a guest, and listening and voice time on that Conch account. Until boards are paired to accounts, run it on a private network only.
 
 ## Tests
 

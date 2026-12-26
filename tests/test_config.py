@@ -5,6 +5,7 @@ from conch_device.config import load_settings
 GOOD = {
     "CONCH_API_URL": "https://conch.example/",
     "CONCH_PHONE_SECRET": "s",
+    "CONCH_WEB_URL": "https://site.example/",
     "LISTEN_SILENCE_SECONDS": "45",
 }
 
@@ -13,6 +14,7 @@ def test_settings_are_read_from_the_environment():
     settings = load_settings(GOOD)
     assert settings.conch_api_url == "https://conch.example"
     assert settings.conch_secret == "s"
+    assert settings.conch_web_url == "https://site.example"
     assert settings.listen_silence_seconds == 45
 
 

@@ -29,14 +29,15 @@ def settings_answer(
     }
 
 
-def server_hello(session_id: str) -> dict[str, Any]:
+def server_hello(session_id: str, sample_rate: int = SAMPLE_RATE) -> dict[str, Any]:
+    """``sample_rate`` is the rate of the sound this server will send."""
     return {
         "type": "hello",
         "transport": "websocket",
         "session_id": session_id,
         "audio_params": {
             "format": "opus",
-            "sample_rate": SAMPLE_RATE,
+            "sample_rate": sample_rate,
             "channels": 1,
             "frame_duration": FRAME_MS,
         },
@@ -46,6 +47,16 @@ def server_hello(session_id: str) -> dict[str, Any]:
 def speaking(session_id: str, state: str) -> dict[str, Any]:
     """The board plays sound only between "start" and "stop"."""
     return {"session_id": session_id, "type": "tts", "state": state}
+
+
+def sentence(session_id: str, text: str) -> dict[str, Any]:
+    """Shows the words being spoken on the board's screen."""
+    return {
+        "session_id": session_id,
+        "type": "tts",
+        "state": "sentence_start",
+        "text": text,
+    }
 
 
 def player_said(session_id: str, text: str) -> dict[str, Any]:
@@ -69,6 +80,11 @@ def is_hello(text: str | bytes | None) -> bool:
 def starts_listening(text: str | bytes | None) -> bool:
     message = as_message(text)
     return message.get("type") == "listen" and message.get("state") == "start"
+
+
+def is_abort(text: str | bytes | None) -> bool:
+    """The player woke the board while it was speaking: stop talking."""
+    return as_message(text).get("type") == "abort"
 
 
 def firmware_version(body: bytes, user_agent: str) -> str:

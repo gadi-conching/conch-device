@@ -1,40 +1,7 @@
-import math
 import struct
-from fractions import Fraction
 
-import av
-
-from conch_device.board import SAMPLE_RATE
 from conch_device.sound import OpusToPcm
-
-FRAME_MS = 60
-SAMPLES = SAMPLE_RATE * FRAME_MS // 1000
-
-
-def board_packets(count: int, loudness: int = 8000) -> list[bytes]:
-    """Opus the way the board sends it: 16 kHz, mono, 60 ms a packet."""
-    encoder = av.CodecContext.create("libopus", "w")
-    encoder.sample_rate = SAMPLE_RATE
-    encoder.layout = "mono"
-    encoder.format = "s16"
-    encoder.options = {"frame_duration": str(FRAME_MS), "application": "voip"}
-    encoder.open()
-    packets: list[bytes] = []
-    for index in range(count):
-        tone = [
-            int(
-                loudness
-                * math.sin(2 * math.pi * 440 * (index * SAMPLES + n) / SAMPLE_RATE)
-            )
-            for n in range(SAMPLES)
-        ]
-        frame = av.AudioFrame(format="s16", layout="mono", samples=SAMPLES)
-        frame.planes[0].update(struct.pack(f"<{SAMPLES}h", *tone))
-        frame.sample_rate = SAMPLE_RATE
-        frame.pts = index * SAMPLES
-        frame.time_base = Fraction(1, SAMPLE_RATE)
-        packets.extend(bytes(packet) for packet in encoder.encode(frame))
-    return packets
+from tests.sounds import SAMPLES, board_packets
 
 
 def _loudest(pcm: bytes) -> int:

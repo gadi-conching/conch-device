@@ -1,9 +1,21 @@
+import base64
 import json
 
 import httpx
 import pytest
 
-from conch_device.conch import Conch, ConchError
+from conch_device.conch import (
+    Conch,
+    ConchError,
+    Effect,
+    Ended,
+    Guest,
+    Spoken,
+    Starting,
+    Unfinished,
+)
+
+GUEST = Guest("player-token", ("adv-1", "adv-2"))
 
 
 def _conch(handler) -> Conch:
@@ -13,14 +25,31 @@ def _conch(handler) -> Conch:
     return Conch(client, "the-secret")
 
 
+def _events(*events: tuple[str, dict]) -> str:
+    return "".join(
+        f"event: {name}\ndata: {json.dumps(data)}\n\n" for name, data in events
+    )
+
+
+def _sound(raw: bytes) -> str:
+    return base64.b64encode(raw).decode()
+
+
 async def test_a_guest_is_signed_in_with_no_number():
     seen: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen.append(request)
-        return httpx.Response(200, json={"access_token": "player-token"})
+        return httpx.Response(
+            200,
+            json={
+                "access_token": "player-token",
+                "adventures": [{"id": "adv-1"}, {"id": "adv-2"}],
+                "saved_game": None,
+            },
+        )
 
-    assert await _conch(handler).sign_in_guest() == "player-token"
+    assert await _conch(handler).sign_in() == GUEST
     assert seen[0].url.path == "/api/phone/session"
     assert json.loads(seen[0].content) == {"number": None}
     assert seen[0].headers["x-phone-secret"] == "the-secret"
@@ -33,26 +62,203 @@ async def test_a_listening_pass_is_asked_as_the_player():
         seen.append(request)
         return httpx.Response(200, json={"token": "one-time-pass"})
 
-    assert await _conch(handler).listening_pass("player-token") == "one-time-pass"
+    assert await _conch(handler).listening_pass(GUEST) == "one-time-pass"
     assert seen[0].url.path == "/api/stt/elevenlabs-token"
     assert seen[0].headers["authorization"] == "Bearer player-token"
     assert "x-phone-secret" not in seen[0].headers
 
 
-@pytest.mark.parametrize("call", ["sign_in_guest", "listening_pass"])
+async def test_the_voice_provider_is_the_one_live_on_conch():
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(
+            200, json={"tts_provider_paid": "some-voices", "tts_provider_free": "none"}
+        )
+
+    assert await _conch(handler).voice_provider(GUEST) == "some-voices"
+    assert (seen[0].method, seen[0].url.path) == ("GET", "/api/settings/global")
+    assert seen[0].headers["authorization"] == "Bearer player-token"
+
+
+async def test_a_new_game_is_started_in_an_adventure():
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"id": "game-9"})
+
+    assert await _conch(handler).new_game(GUEST, "adv-1") == "game-9"
+    assert seen[0].url.path == "/api/adventure-states"
+    assert json.loads(seen[0].content) == {"adventure_id": "adv-1"}
+
+
+async def test_the_opening_comes_as_spoken_lines_in_order():
+    seen: list[httpx.Request] = []
+    stream = _events(
+        ("sentence", {"text": "The door is shut.", "index": 0}),
+        ("sentence", {"text": "Rain taps the glass.", "index": 1}),
+        ("sentence", {"text": "A clock ticks.", "index": 2}),
+        ("audio", {"data": _sound(b"one"), "sentence_index": 0, "final": True}),
+        # One recorded clip that covers two sentences, given as a link.
+        (
+            "audio",
+            {
+                "url": "https://files.example/clip.mp3",
+                "sentence_index": 1,
+                "last_index": 2,
+                "final": True,
+            },
+        ),
+        ("state", {"updated_state": {}}),
+        ("done", {}),
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.host == "files.example":
+            return httpx.Response(200, content=b"two-three")
+        return httpx.Response(200, text=stream)
+
+    lines = [
+        line async for line in _conch(handler).opening(GUEST, "game-9", "some-voices")
+    ]
+
+    assert lines == [
+        Starting(),  # as soon as the first words are known, before any sound
+        Spoken("The door is shut.", b"one"),
+        Spoken("Rain taps the glass. A clock ticks.", b"two-three"),
+    ]
+    body = json.loads(seen[0].content)
+    assert seen[0].url.path == "/api/adventures/logic/stream"
+    assert body["adventure_state_id"] == "game-9"
+    assert body["request_type"] == "START_ADVENTURE"
+    assert body["providers"]["tts"] == "some-voices"
+    assert "voiced_by_client" not in body  # Conch does the speaking
+    assert "authorization" not in seen[1].headers  # the file host gets no player token
+
+
+async def test_a_turn_sends_the_spoken_words_and_streams_the_reply():
+    seen: list[httpx.Request] = []
+    stream = _events(
+        ("sentence", {"text": "It creaks open.", "index": 0}),
+        ("audio", {"data": _sound(b"creak"), "sentence_index": 0, "final": True}),
+        ("state", {"updated_state": {}, "is_completed": True}),
+        ("done", {}),
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, text=stream)
+
+    conch = _conch(handler)
+    parts = [
+        part
+        async for part in conch.turn(GUEST, "game-9", "some-voices", "open the door")
+    ]
+
+    assert parts == [Starting(), Spoken("It creaks open.", b"creak"), Ended()]
+    body = json.loads(seen[0].content)
+    assert body["text"] == "open the door"
+    assert body["voice_input"] is True
+    assert "request_type" not in body
+
+
+async def test_a_plain_action_comes_as_a_sound_in_place_of_a_line():
+    stream = _events(
+        ("sfx", {"kind": "pickup", "count": 2}), ("sfx", {"kind": "drop"}), ("done", {})
+    )
+    conch = _conch(lambda request: httpx.Response(200, text=stream))
+    parts = [part async for part in conch.turn(GUEST, "g", "v", "take both")]
+    assert parts == [Effect("pickup", 2), Effect("drop", 1)]
+
+
+async def test_a_sentence_the_player_did_not_finish_is_handed_back():
+    stream = _events(("incomplete_input", {"text": "open the"}), ("done", {}))
+    conch = _conch(lambda request: httpx.Response(200, text=stream))
+    parts = [part async for part in conch.turn(GUEST, "g", "v", "open the")]
+    assert parts == [Unfinished("open the")]
+
+
+async def test_a_part_of_a_clip_and_a_clip_with_no_sound_are_skipped():
+    stream = _events(
+        ("sentence", {"text": "Hello.", "index": 0}),
+        ("audio", {"data": _sound(b"part"), "sentence_index": 0, "final": False}),
+        ("audio", {"sentence_index": 0, "final": True}),
+    )
+    conch = _conch(lambda request: httpx.Response(200, text=stream))
+    assert [line async for line in conch.opening(GUEST, "g", "v")] == [Starting()]
+
+
+async def test_an_error_in_the_stream_is_raised():
+    stream = _events(("error", {"message": "Not today", "code": "USAGE_LIMIT"}))
+    conch = _conch(lambda request: httpx.Response(200, text=stream))
+    with pytest.raises(ConchError, match="USAGE_LIMIT"):
+        [line async for line in conch.opening(GUEST, "g", "v")]
+
+
+@pytest.mark.parametrize(
+    "call", ["sign_in", "listening_pass", "new_game", "voice_provider", "opening"]
+)
 async def test_a_refusal_says_which_step_and_which_status(call):
-    conch = _conch(
-        lambda request: httpx.Response(403, json={"detail": "Voice is on paid plans"})
-    )
-    action = (
-        conch.sign_in_guest() if call == "sign_in_guest" else conch.listening_pass("t")
-    )
+    conch = _conch(lambda request: httpx.Response(403, json={"detail": "no"}))
+
+    async def run() -> None:
+        if call == "sign_in":
+            await conch.sign_in()
+        elif call == "listening_pass":
+            await conch.listening_pass(GUEST)
+        elif call == "new_game":
+            await conch.new_game(GUEST, "adv-1")
+        elif call == "voice_provider":
+            await conch.voice_provider(GUEST)
+        else:
+            [line async for line in conch.opening(GUEST, "g", "v")]
+
     with pytest.raises(ConchError, match="403") as error:
-        await action
+        await run()
     assert "the-secret" not in str(error.value)
+    assert "player-token" not in str(error.value)
 
 
 async def test_an_answer_without_the_token_is_an_error():
     conch = _conch(lambda request: httpx.Response(200, json={}))
     with pytest.raises(ConchError):
-        await conch.sign_in_guest()
+        await conch.sign_in()
+
+
+async def test_a_board_with_its_own_code_signs_in_as_itself_and_finds_its_game():
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert json.loads(request.content) == {"device": "c" * 64}
+        return httpx.Response(
+            200,
+            json={
+                "access_token": "tok",
+                "adventures": [{"id": "adv-1"}],
+                "saved_game": {
+                    "id": "game-7",
+                    "adventure_id": "adv-1",
+                    "place": "Hall",
+                },
+            },
+        )
+
+    player = await _conch(handler).sign_in("c" * 64)
+    assert player == Guest("tok", ("adv-1",), saved_game_id="game-7")
+
+
+async def test_a_saved_game_is_picked_up_not_started_again():
+    seen: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content))
+        return httpx.Response(200, text=_events(("done", {})))
+
+    conch = _conch(handler)
+    [part async for part in conch.opening(GUEST, "g", "v", resumed=True)]
+    [part async for part in conch.opening(GUEST, "g", "v")]
+    assert [body["request_type"] for body in seen] == [
+        "RESUME_ADVENTURE",
+        "START_ADVENTURE",
+    ]
