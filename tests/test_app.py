@@ -194,6 +194,7 @@ def _app(
         open_ears=open_ears,
         sleep=_no_wait,
         curious=curious,
+        board_answer_seconds=0.2,
     )
     return TestClient(app), passes
 
@@ -401,7 +402,8 @@ def test_sound_before_listening_starts_is_not_sent_anywhere():
         socket.send_text("not json")
     assert passes == []
     assert ears == []
-    assert conch.calls == ["sign_in"]
+    # Getting ready may have begun; no word was said or listened for.
+    assert not [c for c in conch.calls if c.startswith(("host", "listening"))]
 
 
 def test_a_long_silence_ends_the_session():
@@ -551,12 +553,15 @@ def test_a_board_that_goes_quiet_in_the_lobby_is_hung_up_on_with_no_game():
     assert not [c for c in conch.calls if c.startswith(("new_game", "opening"))]
 
 
-def test_a_board_is_turned_away_when_conch_cannot_sign_it_in():
+def test_a_board_conch_cannot_sign_in_is_told_so():
     client, _ = _app(FakeConch(fails="sign_in"), [], [])
     with client.websocket_connect("/device/ws") as socket:
         socket.send_json(HELLO)
-        with pytest.raises(WebSocketDisconnect):
-            socket.receive_json()
+        # The board is answered before the sign-in is known to have failed.
+        assert socket.receive_json()["type"] == "hello"
+        socket.send_json(LISTEN)
+        shown = _shown_until_hung_up(socket)
+    assert shown == ["Something went wrong. Please try again later."]
 
 
 def test_a_board_that_says_who_it_is_carries_on_its_saved_game():
@@ -626,3 +631,101 @@ def test_a_socket_that_does_not_say_hello_is_closed():
         socket.send_json(LISTEN)
         with pytest.raises(WebSocketDisconnect):
             socket.receive_json()
+
+
+STATUS = json.dumps(
+    {
+        "audio_speaker": {"volume": 60},
+        "screen": {"brightness": 90, "theme": "dark"},
+        "battery": {"level": 45, "charging": True},
+    }
+)
+
+
+def _board_does(socket, answer: str) -> dict:
+    """The board is asked to do something and answers. Returns what it was
+    asked."""
+    ask = socket.receive_json()
+    assert ask["type"] == "mcp" and ask["payload"]["method"] == "tools/call"
+    result = {"content": [{"type": "text", "text": answer}], "isError": False}
+    payload = {"jsonrpc": "2.0", "id": ask["payload"]["id"], "result": result}
+    socket.send_json({"type": "mcp", "payload": payload})
+    return ask["payload"]["params"]
+
+
+def _in_the_lobby(said: str):
+    conch = FakeConch(host=[[Spoken("Hello!", CLIP)]])
+    client, _ = _app(conch, [], [Heard(said, True)])
+    return conch, client
+
+
+def _wake_and_say(socket) -> None:
+    socket.send_json(HELLO)
+    socket.receive_json()
+    socket.send_json(LISTEN)
+    _spoken_until_stop(socket)  # the host's hello
+    _talk(socket)
+    assert socket.receive_json()["type"] == "stt"
+
+
+def test_louder_turns_the_board_up_and_is_not_a_line_for_the_host():
+    conch, client = _in_the_lobby("Louder.")
+    with client.websocket_connect("/device/ws") as socket:
+        _wake_and_say(socket)
+        asked = _board_does(socket, STATUS)
+        set_to = _board_does(socket, "true")
+        shown, packets = _spoken_until_stop(socket)
+    assert asked == {"name": "self.get_device_status", "arguments": {}}
+    assert set_to == {
+        "name": "self.audio_speaker.set_volume",
+        "arguments": {"volume": 70},
+    }
+    assert [m.get("text") for m in shown if m.get("text")] == ["Volume 70"]
+    assert packets == 0  # words on the screen, no sound
+    assert "host:Louder." not in conch.calls
+
+
+def test_a_level_is_set_without_asking_the_board_first():
+    _, client = _in_the_lobby("brightness 30")
+    with client.websocket_connect("/device/ws") as socket:
+        _wake_and_say(socket)
+        set_to = _board_does(socket, "true")
+        shown, _ = _spoken_until_stop(socket)
+    assert set_to["arguments"] == {"brightness": 30}
+    assert [m.get("text") for m in shown if m.get("text")] == ["Brightness 30"]
+
+
+def test_the_board_reports_how_it_is_doing():
+    _, client = _in_the_lobby("status")
+    with client.websocket_connect("/device/ws") as socket:
+        _wake_and_say(socket)
+        _board_does(socket, STATUS)
+        shown, _ = _spoken_until_stop(socket)
+    assert [m.get("text") for m in shown if m.get("text")] == [
+        "Battery 45%, charging. Volume 60. Brightness 90."
+    ]
+
+
+def test_a_board_that_does_not_answer_is_not_waited_for():
+    _, client = _in_the_lobby("quieter")
+    with client.websocket_connect("/device/ws") as socket:
+        _wake_and_say(socket)
+        socket.receive_json()  # asked, and it says nothing
+        shown, _ = _spoken_until_stop(socket)
+    assert [m.get("text") for m in shown if m.get("text")] == [
+        "The board did not answer."
+    ]
+
+
+def test_a_board_that_refuses_says_so():
+    _, client = _in_the_lobby("volume 20")
+    with client.websocket_connect("/device/ws") as socket:
+        _wake_and_say(socket)
+        ask = socket.receive_json()
+        error = {"code": -32603, "message": "no speaker"}
+        payload = {"jsonrpc": "2.0", "id": ask["payload"]["id"], "error": error}
+        socket.send_json({"type": "mcp", "payload": payload})
+        shown, _ = _spoken_until_stop(socket)
+    assert [m.get("text") for m in shown if m.get("text")] == [
+        "The board did not answer."
+    ]

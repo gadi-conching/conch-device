@@ -110,6 +110,42 @@ def abilities(text: str | bytes | None) -> tuple[tuple[str, ...], str] | None:
     return named, more if isinstance(more, str) else ""
 
 
+# The abilities this server uses, by the names the firmware gives them.
+STATUS = "self.get_device_status"
+SET_VOLUME = "self.audio_speaker.set_volume"
+SET_BRIGHTNESS = "self.screen.set_brightness"
+# Ids for things the board is asked to do start here, clear of the two above.
+FIRST_DO_ID = 100
+
+
+def do(session_id: str, ask_id: int, name: str, arguments: dict) -> dict[str, Any]:
+    """Ask the board to use one of its abilities."""
+    return _ask(
+        session_id, ask_id, "tools/call", {"name": name, "arguments": arguments}
+    )
+
+
+def done(text: str | bytes | None) -> tuple[int, str | None] | None:
+    """The board's answer to ``do``: which ask it answers, and what it said,
+    or None in place of words when it refused. None for any other message."""
+    message = as_message(text)
+    payload = message.get("payload") if message.get("type") == "mcp" else None
+    if not isinstance(payload, dict) or not isinstance(payload.get("id"), int):
+        return None
+    result = payload.get("result")
+    if not isinstance(result, dict) or result.get("isError"):
+        return (payload["id"], None) if "error" in payload or result else None
+    content = result.get("content")
+    if not isinstance(content, list):
+        return None
+    words = "".join(
+        part["text"]
+        for part in content
+        if isinstance(part, dict) and isinstance(part.get("text"), str)
+    )
+    return payload["id"], words
+
+
 def _ask(session_id: str, ask_id: int, method: str, params: dict) -> dict[str, Any]:
     payload = {"jsonrpc": "2.0", "id": ask_id, "method": method, "params": params}
     return {"session_id": session_id, "type": "mcp", "payload": payload}

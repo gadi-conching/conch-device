@@ -14,14 +14,18 @@
 import base64
 import binascii
 import json
+import time
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from typing import Any
 
 import httpx
 
 _TIMEOUT = httpx.Timeout(60, connect=10)
+# How long the voice setting read from Conch is trusted before it is read
+# again. A change made on Conch reaches the boards within this time.
+_VOICE_SETTING_SECONDS = 300
 
 
 class ConchError(RuntimeError):
@@ -85,9 +89,18 @@ Part = Starting | Spoken | Effect | Opens | Unfinished | Ended
 
 
 class Conch:
-    def __init__(self, client: httpx.AsyncClient, secret: str) -> None:
+    def __init__(
+        self,
+        client: httpx.AsyncClient,
+        secret: str,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
         self._client = client
         self._secret = secret
+        self._clock = clock
+        # The voice setting and when it was read: it is the same for every
+        # player and changes rarely, so it is not asked for on every wake.
+        self._voices: tuple[str, float] | None = None
 
     @classmethod
     def at(cls, url: str, secret: str) -> "Conch":
@@ -146,10 +159,15 @@ class Conch:
     async def voice_provider(self, guest: Guest) -> str:
         """The voices Conch speaks with today. A player signed in this way is
         on a plan with voice, so it is the plan-with-voice setting."""
+        now = self._clock()
+        if self._voices and now - self._voices[1] < _VOICE_SETTING_SECONDS:
+            return self._voices[0]
         answer = await self._ask(
             "voice settings", "GET", "/api/settings/global", headers=_as(guest)
         )
-        return _field(answer, "tts_provider_paid", "voice settings")
+        voices = _field(answer, "tts_provider_paid", "voice settings")
+        self._voices = (voices, now)
+        return voices
 
     async def new_game(self, guest: Guest, adventure_id: str) -> str:
         answer = await self._ask(

@@ -6,17 +6,25 @@ says is played, and the reply is spoken back.
 """
 
 import asyncio
+import json
 import logging
 import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import dataclass
 from typing import Any, Protocol
 
 from conch_device.board import (
+    FIRST_DO_ID,
     FRAME_MS,
+    SET_BRIGHTNESS,
+    SET_VOLUME,
+    STATUS,
     abilities,
     ask_abilities,
     ask_who,
+    do,
+    done,
     is_abort,
     notice,
     player_said,
@@ -25,6 +33,7 @@ from conch_device.board import (
     speaking,
     starts_listening,
 )
+from conch_device.commands import Command, Report, command
 from conch_device.conch import (
     ConchError,
     Effect,
@@ -46,6 +55,36 @@ logger = logging.getLogger(__name__)
 _TRY_AGAIN_LATER = 1013
 _HELLO = "Hi"
 _NOTICE_SECONDS = 4
+_SHOWN_SECONDS = 2
+# How long the board gets to answer when asked to do something.
+BOARD_ANSWER_SECONDS = 3.0
+_NO_ANSWER = "The board did not answer."
+_FULL = 100
+# Where each level sits in the board's own report, and what sets it.
+_PART = {"volume": "audio_speaker", "brightness": "screen"}
+_KEY = {"volume": "volume", "brightness": "brightness"}
+_SETTER = {"volume": SET_VOLUME, "brightness": SET_BRIGHTNESS}
+
+
+class BoardSilent(RuntimeError):
+    """The board did not do what it was asked: no answer, a refusal, or an
+    answer that could not be read."""
+
+
+def _report(status: dict[str, Any]) -> str:
+    """The board's own report as a line for its screen."""
+    parts: list[str] = []
+    battery = status.get("battery")
+    if isinstance(battery, dict) and isinstance(battery.get("level"), int):
+        charging = ", charging" if battery.get("charging") else ""
+        parts.append(f"Battery {battery['level']}%{charging}.")
+    for what in ("volume", "brightness"):
+        level = (status.get(_PART[what]) or {}).get(_KEY[what])
+        if isinstance(level, int):
+            parts.append(f"{what.capitalize()} {level}.")
+    return " ".join(parts) or _NO_ANSWER
+
+
 _WENT_WRONG = "Something went wrong. Please try again later."
 _CANNOT_LISTEN = "I can't listen right now. Please try again later."
 
@@ -100,6 +139,16 @@ OpenEars = Callable[[str], Awaitable[Listener]]
 Sleep = Callable[[float], Awaitable[None]]
 
 
+@dataclass(frozen=True)
+class Ready:
+    """What a talk needs before the first word: who plays, in which voices,
+    and their place in the lobby."""
+
+    guest: Guest
+    voices: str
+    lobby: str
+
+
 class BoardSession:
     def __init__(
         self,
@@ -112,7 +161,12 @@ class BoardSession:
         *,
         board: str | None = None,
         curious: bool = True,
+        board_answer_seconds: float = BOARD_ANSWER_SECONDS,
     ) -> None:
+        self._board_answer_seconds = board_answer_seconds
+        # What the board was asked to do and has not answered yet.
+        self._asked: dict[int, asyncio.Future[str | None]] = {}
+        self._next_ask = FIRST_DO_ID
         # Whether to ask the board what it can do, for the log.
         self._curious = curious
         self._board = board
@@ -125,7 +179,7 @@ class BoardSession:
         self._id = uuid.uuid4().hex
         self._unpack = OpusToPcm()
         self._pacer = Pacer(LEAD_SECONDS, FRAME_MS / 1000)
-        self._guest: Guest | None = None
+        self._getting_ready: asyncio.Task[Ready] | None = None
         self._ears: Listener | None = None
         self._work: asyncio.Task[None] | None = None
         self._talking = False
@@ -133,18 +187,34 @@ class BoardSession:
         self._hushed = False
         self._opened: str | None = None
 
-    async def start(self) -> bool:
-        """Sign the player in and greet the board. False: turn the board away."""
-        try:
-            self._guest = await self._conch.sign_in(self._board)
-        except ConchError as error:
-            logger.error("Board turned away: %s", error)
-            return False
+    async def start(self) -> None:
+        """Answer the board at once, and get ready for the talk meanwhile:
+        the board shows nothing until it is answered, and signing in takes
+        longer than a player should have to wait for a sign of life."""
         await self._link.send_json(server_hello(self._id, OUT_RATE))
+        self._getting_ready = asyncio.create_task(self._get_ready())
         if self._curious:
             await self._link.send_json(ask_who(self._id))
             await self._link.send_json(ask_abilities(self._id))
-        return True
+
+    async def ready(self) -> Ready:
+        """What was got ready since the board connected. Raises what went
+        wrong doing it."""
+        assert self._getting_ready is not None, "start() comes first"
+        return await self._getting_ready
+
+    async def _get_ready(self) -> Ready:
+        guest = await self._conch.sign_in(self._board)
+        # Side by side: neither needs the other, and each is a trip to Conch.
+        voices, lobby = await asyncio.gather(
+            self._conch.voice_provider(guest), self._taken_lobby(guest)
+        )
+        return Ready(guest, voices, lobby)
+
+    async def _taken_lobby(self, guest: Guest) -> str:
+        lobby = await self._conch.lobby(guest)
+        await self._conch.take(guest, lobby)
+        return lobby
 
     async def on_text(self, text: str | None) -> None:
         can_do = abilities(text)
@@ -154,10 +224,16 @@ class BoardSession:
                 logger.info("The board can: %s", name)
             if more:
                 await self._link.send_json(ask_abilities(self._id, more))
+            return
+        answered = done(text)
+        if answered is not None:
+            waiting = self._asked.pop(answered[0], None)
+            if waiting and not waiting.done():
+                waiting.set_result(answered[1])
         elif is_abort(text):
             self._hushed = True
-        elif self._work is None and self._guest and starts_listening(text):
-            self._work = asyncio.create_task(self._play(self._guest))
+        elif self._work is None and starts_listening(text):
+            self._work = asyncio.create_task(self._play())
 
     async def on_sound(self, packet: bytes) -> None:
         """Sound from the board's microphone. Dropped until someone listens,
@@ -170,17 +246,22 @@ class BoardSession:
             logger.warning("Listening dropped while sending sound: %s", error)
 
     async def close(self) -> None:
-        if self._work:
-            self._work.cancel()
+        for task in (self._getting_ready, self._work):
+            if task:
+                task.cancel()
+        if self._getting_ready:
+            # Whatever getting ready came to is of no use now, a failure
+            # included: nobody is left to tell.
+            await asyncio.gather(self._getting_ready, return_exceptions=True)
         if self._ears:
             await self._ears.close()
 
-    async def _play(self, guest: Guest) -> None:
+    async def _play(self) -> None:
         try:
-            voices = await self._conch.voice_provider(guest)
-            adventure_id = await self._with_host(guest, voices)
+            ready = await self.ready()
+            adventure_id = await self._with_host(ready)
             if adventure_id:
-                await self._adventure(guest, adventure_id, voices)
+                await self._adventure(ready.guest, adventure_id, ready.voices)
             await self._hang_up()
         except ConchError as error:
             logger.error("The game stopped: %s", error)
@@ -191,11 +272,10 @@ class BoardSession:
         except RuntimeError:
             return  # the board is gone; nothing left to tell it
 
-    async def _with_host(self, guest: Guest, voices: str) -> str | None:
+    async def _with_host(self, ready: Ready) -> str | None:
         """Talk with the host in the lobby until she opens an adventure.
         Returns it, or None when the player went quiet first."""
-        lobby = await self._conch.lobby(guest)
-        await self._conch.take(guest, lobby)
+        guest, voices, lobby = ready.guest, ready.voices, ready.lobby
         self._opened = None
         # Waking the board is a hello: she answers it, so she speaks first.
         over, _ = await self._say(self._conch.turn(guest, lobby, voices, _HELLO))
@@ -234,6 +314,11 @@ class BoardSession:
                         continue
                     logger.info("Heard: %s", line.text)
                     await self._link.send_json(player_said(self._id, line.text))
+                    asked_of_board = command(line.text)
+                    if asked_of_board:
+                        # For the board itself: not a line of the game.
+                        await self._show(await self._obey(asked_of_board))
+                        continue
                     said = f"{held} {line.text}".strip()
                     over, held = await self._say(
                         self._conch.turn(guest, game_id, voices, said)
@@ -334,6 +419,58 @@ class BoardSession:
         await self._link.send_json(speaking(self._id, "start"))
         self._talking = True
         self._talking_since = time.monotonic()
+
+    async def _obey(self, asked: Command) -> str:
+        """Do what the player asked of the board. Returns the words to show."""
+        try:
+            if isinstance(asked, Report):
+                return _report(await self._status())
+            level = asked.to
+            if level is None:
+                now = (
+                    (await self._status())
+                    .get(_PART[asked.what], {})
+                    .get(_KEY[asked.what])
+                )
+                if not isinstance(now, int):
+                    return _NO_ANSWER
+                level = max(0, min(_FULL, now + (asked.by or 0)))
+            await self._do(_SETTER[asked.what], {asked.what: level})
+            return f"{asked.what.capitalize()} {level}"
+        except BoardSilent as error:
+            logger.warning("The board was asked %s and %s", asked, error)
+            return _NO_ANSWER
+
+    async def _status(self) -> dict[str, Any]:
+        try:
+            status = json.loads(await self._do(STATUS, {}))
+        except ValueError as error:
+            raise BoardSilent("answered something unreadable") from error
+        if not isinstance(status, dict):
+            raise BoardSilent("answered something unreadable")
+        return status
+
+    async def _do(self, name: str, arguments: dict[str, Any]) -> str:
+        """Ask the board to use an ability and wait a short while for it."""
+        ask_id, self._next_ask = self._next_ask, self._next_ask + 1
+        waiting = self._asked[ask_id] = asyncio.get_running_loop().create_future()
+        await self._link.send_json(do(self._id, ask_id, name, arguments))
+        try:
+            said = await asyncio.wait_for(waiting, self._board_answer_seconds)
+        except TimeoutError:
+            raise BoardSilent("did not answer in time") from None
+        finally:
+            self._asked.pop(ask_id, None)
+        if said is None:
+            raise BoardSilent("refused")
+        return said
+
+    async def _show(self, words: str) -> None:
+        """Put a line on the screen for a moment, with no sound."""
+        for message in notice(self._id, words):
+            await self._link.send_json(message)
+        await self._sleep(_SHOWN_SECONDS)
+        await self._link.send_json(speaking(self._id, "stop"))
 
     async def _tell_and_hang_up(self, words: str) -> None:
         """Put a line on the board's screen, leave it up long enough to

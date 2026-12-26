@@ -10,7 +10,14 @@ from conch_device.config import Settings, load_settings
 from conch_device.effects import Effects
 from conch_device.hearing import Ears
 from conch_device.identity import board_code
-from conch_device.session import BoardSession, Game, OpenEars, Sleep, Sounds
+from conch_device.session import (
+    BOARD_ANSWER_SECONDS,
+    BoardSession,
+    Game,
+    OpenEars,
+    Sleep,
+    Sounds,
+)
 from conch_device.web import (
     POLICY_VIOLATION,
     SOCKET_PATH,
@@ -29,6 +36,7 @@ def create_app(
     open_ears: OpenEars = Ears.open,
     sleep: Sleep = asyncio.sleep,
     curious: bool = True,
+    board_answer_seconds: float = BOARD_ANSWER_SECONDS,
 ) -> FastAPI:
     app = FastAPI(title="Conch Device", docs_url=None, redoc_url=None, openapi_url=None)
     add_settings_route(app)
@@ -56,10 +64,9 @@ def create_app(
             sleep,
             board=board,
             curious=curious,
+            board_answer_seconds=board_answer_seconds,
         )
-        if not await session.start():
-            await socket.close(code=_TRY_AGAIN_LATER)
-            return
+        await session.start()
         try:
             while True:
                 message = await socket.receive()

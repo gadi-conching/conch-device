@@ -19,11 +19,14 @@ from conch_device.conch import (
 GUEST = Guest("player-token", ("adv-1", "adv-2"))
 
 
-def _conch(handler) -> Conch:
-    client = httpx.AsyncClient(
+def _client(handler) -> httpx.AsyncClient:
+    return httpx.AsyncClient(
         base_url="https://conch.example", transport=httpx.MockTransport(handler)
     )
-    return Conch(client, "the-secret")
+
+
+def _conch(handler) -> Conch:
+    return Conch(_client(handler), "the-secret")
 
 
 def _events(*events: tuple[str, dict]) -> str:
@@ -315,3 +318,20 @@ async def test_a_save_that_cannot_be_taken_is_an_error():
     conch = _conch(lambda request: httpx.Response(404, json={"detail": "nope"}))
     with pytest.raises(ConchError, match="take"):
         await conch.take(GUEST, "save-1")
+
+
+async def test_the_voice_setting_is_remembered_for_a_while():
+    asked = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal asked
+        asked += 1
+        return httpx.Response(200, json={"tts_provider_paid": f"voices-{asked}"})
+
+    now = 1000.0
+    conch = Conch(_client(handler), "s", clock=lambda: now)
+    assert await conch.voice_provider(GUEST) == "voices-1"
+    now += 60
+    assert await conch.voice_provider(GUEST) == "voices-1"  # no second request
+    now += 600
+    assert await conch.voice_provider(GUEST) == "voices-2"  # looked up afresh

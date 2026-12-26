@@ -18,6 +18,7 @@ Early. Started in December 2026.
 - **Built, not yet tried on a board:** a board is the same player every time, so waking it carries on the game it left. It is told apart by its hardware address and the id its firmware keeps, blended into one code; neither is sent to Conch. A board that sends only one of the two plays as a guest and starts over.
 - **Built, not yet tried on a board:** waking the board is a hello to Conch's host. She answers first, talks with the player about what to play, and the adventure she opens is played.
 - **Built, not yet tried on a board:** when Conch or the speech service fails, the board shows a line saying so before it is hung up on. On connecting, the board is asked what it can do and its answer is written to the log.
+- **Built, not yet tried on a board:** a few words are for the board itself and never reach the game: "louder", "quieter", "volume 50", "brighter", "dimmer", "brightness 30", "status". The board is answered the moment it connects, and signing in, the voice setting and the lobby are got ready meanwhile, side by side.
 - **Not done yet:** building an adventure by voice, picking a character at an adventure's door (the adventure's own first one is played), cutting in, background sounds. A game is only carried on in the adventures Conch lists for voice devices; opening any other one starts it afresh.
 
 ## How the board finds this server
