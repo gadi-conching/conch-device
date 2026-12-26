@@ -64,6 +64,57 @@ def player_said(session_id: str, text: str) -> dict[str, Any]:
     return {"session_id": session_id, "type": "stt", "text": text}
 
 
+def notice(session_id: str, text: str) -> tuple[dict[str, Any], ...]:
+    """Words for the screen alone, with no sound: the board shows text only
+    while it is being spoken to, so it is told so before and after."""
+    return (speaking(session_id, "start"), sentence(session_id, text))
+
+
+# Asking the board what it can do (docs/mcp-protocol.md in the firmware).
+# Whole numbers as ids: older firmware ignores any other kind.
+_WHO, _ABILITIES = 1, 2
+
+
+def ask_who(session_id: str) -> dict[str, Any]:
+    """The opening question older firmware wants before any other."""
+    params = {
+        "protocolVersion": "2024-11-05",
+        "capabilities": {},
+        "clientInfo": {"name": "conch-device", "version": "0"},
+    }
+    return _ask(session_id, _WHO, "initialize", params)
+
+
+def ask_abilities(session_id: str, cursor: str = "") -> dict[str, Any]:
+    """What the board can be asked to do. ``cursor``: where a long list
+    carries on from."""
+    return _ask(session_id, _ABILITIES, "tools/list", {"cursor": cursor})
+
+
+def abilities(text: str | bytes | None) -> tuple[tuple[str, ...], str] | None:
+    """The board's answer to ``ask_abilities``: each ability as "name:
+    what it does", and where the list carries on ("" at its end). None for
+    any other message."""
+    message = as_message(text)
+    payload = message.get("payload") if message.get("type") == "mcp" else None
+    result = payload.get("result") if isinstance(payload, dict) else None
+    tools = result.get("tools") if isinstance(result, dict) else None
+    if not isinstance(result, dict) or not isinstance(tools, list):
+        return None
+    named = tuple(
+        f"{tool['name']}: {tool.get('description') or ''}".rstrip(": ")
+        for tool in tools
+        if isinstance(tool, dict) and isinstance(tool.get("name"), str)
+    )
+    more = result.get("nextCursor")
+    return named, more if isinstance(more, str) else ""
+
+
+def _ask(session_id: str, ask_id: int, method: str, params: dict) -> dict[str, Any]:
+    payload = {"jsonrpc": "2.0", "id": ask_id, "method": method, "params": params}
+    return {"session_id": session_id, "type": "mcp", "payload": payload}
+
+
 def as_message(text: str | bytes | None) -> dict[str, Any]:
     """The message as a dictionary, empty when it is not one."""
     try:

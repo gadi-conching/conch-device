@@ -14,7 +14,11 @@ from typing import Any, Protocol
 
 from conch_device.board import (
     FRAME_MS,
+    abilities,
+    ask_abilities,
+    ask_who,
     is_abort,
+    notice,
     player_said,
     sentence,
     server_hello,
@@ -41,6 +45,9 @@ from conch_device.voice import OUT_RATE, VoiceError, mp3_to_packets
 logger = logging.getLogger(__name__)
 _TRY_AGAIN_LATER = 1013
 _HELLO = "Hi"
+_NOTICE_SECONDS = 4
+_WENT_WRONG = "Something went wrong. Please try again later."
+_CANNOT_LISTEN = "I can't listen right now. Please try again later."
 
 
 class Link(Protocol):
@@ -104,7 +111,10 @@ class BoardSession:
         sleep: Sleep = asyncio.sleep,
         *,
         board: str | None = None,
+        curious: bool = True,
     ) -> None:
+        # Whether to ask the board what it can do, for the log.
+        self._curious = curious
         self._board = board
         self._link = link
         self._conch = conch
@@ -131,10 +141,20 @@ class BoardSession:
             logger.error("Board turned away: %s", error)
             return False
         await self._link.send_json(server_hello(self._id, OUT_RATE))
+        if self._curious:
+            await self._link.send_json(ask_who(self._id))
+            await self._link.send_json(ask_abilities(self._id))
         return True
 
     async def on_text(self, text: str | None) -> None:
-        if is_abort(text):
+        can_do = abilities(text)
+        if can_do is not None:
+            names, more = can_do
+            for name in names:
+                logger.info("The board can: %s", name)
+            if more:
+                await self._link.send_json(ask_abilities(self._id, more))
+        elif is_abort(text):
             self._hushed = True
         elif self._work is None and self._guest and starts_listening(text):
             self._work = asyncio.create_task(self._play(self._guest))
@@ -162,9 +182,12 @@ class BoardSession:
             if adventure_id:
                 await self._adventure(guest, adventure_id, voices)
             await self._hang_up()
-        except (ConchError, HearingError) as error:
+        except ConchError as error:
             logger.error("The game stopped: %s", error)
-            await self._hang_up(_TRY_AGAIN_LATER)
+            await self._tell_and_hang_up(_WENT_WRONG)
+        except HearingError as error:
+            logger.error("Listening stopped: %s", error)
+            await self._tell_and_hang_up(_CANNOT_LISTEN)
         except RuntimeError:
             return  # the board is gone; nothing left to tell it
 
@@ -225,7 +248,9 @@ class BoardSession:
                 # does through a long reply. One that heard nothing at all is
                 # not reopened: that would be a loop that only spends money.
                 if not heard_any:
-                    logger.info("Listening ended with nothing heard: %r", error)
+                    if isinstance(error, HearingError):
+                        raise  # turned down before a word: say so on the board
+                    logger.info("Listening ended with nothing heard")
                     return
                 logger.info("Listening ended (%r): opening it again", error)
             finally:
@@ -309,6 +334,18 @@ class BoardSession:
         await self._link.send_json(speaking(self._id, "start"))
         self._talking = True
         self._talking_since = time.monotonic()
+
+    async def _tell_and_hang_up(self, words: str) -> None:
+        """Put a line on the board's screen, leave it up long enough to
+        read, then hang up. Without it the board just drops to standby."""
+        try:
+            for message in notice(self._id, words):
+                await self._link.send_json(message)
+            await self._sleep(_NOTICE_SECONDS)
+            await self._link.send_json(speaking(self._id, "stop"))
+        except RuntimeError:
+            return  # the board is gone; nothing left to tell it
+        await self._hang_up(_TRY_AGAIN_LATER)
 
     async def _hang_up(self, code: int = 1000) -> None:
         try:

@@ -137,3 +137,17 @@ async def test_a_dropped_session_is_reported_not_hidden():
         await ears.hear(b"\x00\x00")
     with pytest.raises(HearingError, match="hung up"):
         [line async for line in ears.lines()]
+
+
+async def test_a_session_the_service_ends_with_a_reason_is_an_error():
+    class Refusing:
+        close_reason = "insufficient_funds_initial_check"
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            raise StopAsyncIteration
+
+    with pytest.raises(HearingError, match="insufficient_funds_initial_check"):
+        [line async for line in Ears(Refusing()).lines()]

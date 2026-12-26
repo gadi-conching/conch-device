@@ -28,6 +28,7 @@ def create_app(
     effects: Sounds,
     open_ears: OpenEars = Ears.open,
     sleep: Sleep = asyncio.sleep,
+    curious: bool = True,
 ) -> FastAPI:
     app = FastAPI(title="Conch Device", docs_url=None, redoc_url=None, openapi_url=None)
     add_settings_route(app)
@@ -54,6 +55,7 @@ def create_app(
             settings.listen_silence_seconds,
             sleep,
             board=board,
+            curious=curious,
         )
         if not await session.start():
             await socket.close(code=_TRY_AGAIN_LATER)

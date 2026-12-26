@@ -110,7 +110,8 @@ class Ears:
             raise HearingError(f"the speech service hung up: {error}") from error
 
     async def lines(self) -> AsyncIterator[Heard]:
-        """Ends when the service closes the session cleanly."""
+        """Ends when the service closes the session cleanly and says nothing
+        about why."""
         try:
             async for raw in self._socket:
                 line = heard(raw)
@@ -118,6 +119,11 @@ class Ears:
                     yield line
         except ConnectionClosed as error:
             raise HearingError(f"the speech service hung up: {error}") from error
+        # A clean close that gives a reason is the service turning us down
+        # (no credit left, for one), not a session that simply ran its course.
+        reason = getattr(self._socket, "close_reason", "")
+        if reason:
+            raise HearingError(f"the speech service ended the session: {reason}")
 
     async def close(self) -> None:
         await self._socket.close()

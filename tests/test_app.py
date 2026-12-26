@@ -17,7 +17,7 @@ from conch_device.conch import (
 )
 from conch_device.config import Settings
 from conch_device.effects import EffectError
-from conch_device.hearing import Heard
+from conch_device.hearing import Heard, HearingError
 from conch_device.identity import board_code
 from conch_device.voice import mp3_to_packets
 from tests.sounds import board_packets, mp3_clip
@@ -126,7 +126,14 @@ class FakeEars:
     """Says each line once it has been sent that many pieces of sound.
     ``ends``: the speech service then closes the session, as it does when idle."""
 
-    def __init__(self, lines: list[tuple[int, Heard]], ends: bool = False) -> None:
+    def __init__(
+        self,
+        lines: list[tuple[int, Heard]],
+        ends: bool = False,
+        refuses: str = "",
+    ) -> None:
+        # ``refuses``: the speech service ends the session saying why.
+        self._refuses = refuses
         self.heard: list[bytes] = []
         self.closed = False
         self._lines = lines
@@ -144,6 +151,8 @@ class FakeEars:
             async with self._more:
                 await self._more.wait_for(lambda after=after: len(self.heard) >= after)
             yield line
+        if self._refuses:
+            raise HearingError(self._refuses)
         if not self._ends:
             await asyncio.Event().wait()  # the session stays open, saying nothing
 
@@ -158,6 +167,7 @@ def _app(
     silence: float = 5,
     sessions: list[FakeEars] | None = None,
     allowed: frozenset[str] | None = None,
+    curious: bool = False,
 ):
     """``lines`` are said one after another, three pieces of sound apart.
     ``sessions`` instead gives the listening sessions to hand out, in order."""
@@ -178,7 +188,12 @@ def _app(
         allowed_boards=allowed,
     )
     app = create_app(
-        settings, conch, FakeEffects(), open_ears=open_ears, sleep=_no_wait
+        settings,
+        conch,
+        FakeEffects(),
+        open_ears=open_ears,
+        sleep=_no_wait,
+        curious=curious,
     )
     return TestClient(app), passes
 
@@ -404,14 +419,75 @@ def test_a_long_silence_ends_the_session():
 @pytest.mark.parametrize(
     "step", ["voice_provider", "lobby", "take", "new_game", "opening", "listening_pass"]
 )
-def test_the_board_is_hung_up_on_when_conch_fails_mid_game(step):
+def test_the_board_is_told_and_hung_up_on_when_conch_fails_mid_game(step):
     client, _ = _app(FakeConch(fails=step), [], [])
     with client.websocket_connect("/device/ws") as socket:
         socket.send_json(HELLO)
         socket.receive_json()
         socket.send_json(LISTEN)
-        with pytest.raises(WebSocketDisconnect):
-            socket.receive_json()
+        shown = _shown_until_hung_up(socket)
+    assert shown == ["Something went wrong. Please try again later."]
+
+
+def test_the_board_is_told_when_listening_is_refused():
+    """The speech service once ended every session at once (no credit left)
+    and the board dropped to standby with no word of why (2026-12-26)."""
+    refused = FakeEars([], refuses="the speech service ended the session: no funds")
+    client, _ = _app(FakeConch(), [], [], sessions=[refused])
+    with client.websocket_connect("/device/ws") as socket:
+        socket.send_json(HELLO)
+        socket.receive_json()
+        socket.send_json(LISTEN)
+        shown = _shown_until_hung_up(socket)
+    assert shown == ["I can't listen right now. Please try again later."]
+
+
+def _shown_until_hung_up(socket) -> list[str]:
+    """The words put on the board's screen before it is hung up on."""
+    shown: list[str] = []
+    with pytest.raises(WebSocketDisconnect):
+        while True:
+            message = socket.receive()
+            if message.get("text"):
+                body = json.loads(message["text"])
+                if body.get("state") == "sentence_start":
+                    shown.append(body["text"])
+            elif message["type"] == "websocket.close":
+                raise WebSocketDisconnect(message.get("code", 1000))
+    return shown
+
+
+def test_the_board_is_asked_what_it_can_do_and_its_answer_is_noted(caplog):
+    caplog.set_level("INFO")
+    client, _ = _app(FakeConch(), [], [], curious=True)
+    with client.websocket_connect("/device/ws") as socket:
+        socket.send_json(HELLO)
+        hello = socket.receive_json()
+        first, second = socket.receive_json(), socket.receive_json()
+        assert [m["type"] for m in (first, second)] == ["mcp", "mcp"]
+        assert first["payload"]["method"] == "initialize"
+        assert second["payload"]["method"] == "tools/list"
+        socket.send_json(
+            {
+                "session_id": hello["session_id"],
+                "type": "mcp",
+                "payload": {
+                    "jsonrpc": "2.0",
+                    "id": second["payload"]["id"],
+                    "result": {
+                        "tools": [
+                            {"name": "speaker.set_volume", "description": "Set it."},
+                            {"name": "screen.set_theme"},
+                        ],
+                        "nextCursor": "page-2",
+                    },
+                },
+            }
+        )
+        more = socket.receive_json()  # the rest of the list is asked for
+    assert more["payload"]["params"] == {"cursor": "page-2"}
+    assert "speaker.set_volume: Set it." in caplog.text
+    assert "screen.set_theme" in caplog.text
 
 
 def test_the_host_speaks_first_and_opens_what_the_player_asks_for():
