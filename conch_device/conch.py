@@ -35,6 +35,7 @@ class Guest:
     adventure_ids: tuple[str, ...]
     # The unfinished game of a board that said who it is. A guest has none.
     saved_game_id: str | None = None
+    saved_adventure_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -61,6 +62,13 @@ class Effect:
 
 
 @dataclass(frozen=True)
+class Opens:
+    """The host opened an adventure for the player: time to play it."""
+
+    adventure_id: str
+
+
+@dataclass(frozen=True)
 class Unfinished:
     """The player stopped mid-sentence. Conch did nothing with the words:
     say them again in front of whatever the player says next."""
@@ -73,7 +81,7 @@ class Ended:
     """The adventure is over."""
 
 
-Part = Starting | Spoken | Effect | Unfinished | Ended
+Part = Starting | Spoken | Effect | Opens | Unfinished | Ended
 
 
 class Conch:
@@ -102,12 +110,21 @@ class Conch:
             if isinstance(adventure, dict) and isinstance(adventure.get("id"), str)
         )
         saved = answer.get("saved_game") if isinstance(answer, dict) else None
-        saved_id = saved.get("id") if isinstance(saved, dict) else None
+        saved = saved if isinstance(saved, dict) else {}
+        game, adventure = saved.get("id"), saved.get("adventure_id")
+        known = isinstance(game, str) and isinstance(adventure, str)
         return Guest(
             _field(answer, "access_token", "sign-in"),
             ids,
-            saved_id if isinstance(saved_id, str) else None,
+            saved_game_id=game if known else None,
+            saved_adventure_id=adventure if known else None,
         )
+
+    async def lobby(self, guest: Guest) -> str:
+        """The player's own save in the lobby, where the host receives them.
+        A line said there is answered by her, on the same stream as a game."""
+        answer = await self._ask("lobby", "POST", "/api/dm/place", headers=_as(guest))
+        return _field(answer, "adventure_state_id", "lobby")
 
     async def listening_pass(self, guest: Guest) -> str:
         answer = await self._ask(
@@ -195,6 +212,12 @@ class Conch:
                         yield Effect(
                             data["kind"], count if isinstance(count, int) else 1
                         )
+                    elif name == "guide":
+                        opened = data.get("open")
+                        if isinstance(opened, dict) and isinstance(
+                            opened.get("id"), str
+                        ):
+                            yield Opens(opened["id"])
                     elif name == "incomplete_input":
                         yield Unfinished(str(data.get("text") or "").strip())
                     elif name == "state" and data.get("is_completed"):

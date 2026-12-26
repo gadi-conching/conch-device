@@ -23,6 +23,10 @@ SOCKET_PATH = "/device/ws"
 def add_settings_route(app: FastAPI) -> None:
     """Answers the board's "where do I connect?" with this server's socket."""
 
+    @app.get("/health")
+    async def health() -> dict[str, str]:
+        return {"status": "ok"}
+
     # Both spellings: the board posts the address exactly as it was typed, and
     # may not follow a redirect to the other one.
     @app.post("/device/ota")

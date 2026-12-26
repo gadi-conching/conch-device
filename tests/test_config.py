@@ -7,6 +7,7 @@ GOOD = {
     "CONCH_PHONE_SECRET": "s",
     "CONCH_WEB_URL": "https://site.example/",
     "LISTEN_SILENCE_SECONDS": "45",
+    "ALLOWED_BOARDS": "any",
 }
 
 
@@ -16,6 +17,7 @@ def test_settings_are_read_from_the_environment():
     assert settings.conch_secret == "s"
     assert settings.conch_web_url == "https://site.example"
     assert settings.listen_silence_seconds == 45
+    assert settings.allowed_boards is None  # "any": every board may play
 
 
 @pytest.mark.parametrize("missing", list(GOOD))
@@ -29,3 +31,14 @@ def test_every_setting_is_required_and_named_when_missing(missing):
 def test_the_silence_limit_must_be_a_positive_number(bad):
     with pytest.raises(ValueError, match="LISTEN_SILENCE_SECONDS"):
         load_settings({**GOOD, "LISTEN_SILENCE_SECONDS": bad})
+
+
+def test_the_boards_that_may_play_can_be_listed():
+    env = {**GOOD, "ALLOWED_BOARDS": f" {'a' * 64}, {'B' * 64} "}
+    assert load_settings(env).allowed_boards == frozenset({"a" * 64, "b" * 64})
+
+
+@pytest.mark.parametrize("bad", ["yes", "a" * 63, f"{'a' * 64},oops", ","])
+def test_a_list_of_boards_that_is_not_board_codes_is_refused(bad):
+    with pytest.raises(ValueError, match="ALLOWED_BOARDS"):
+        load_settings({**GOOD, "ALLOWED_BOARDS": bad})

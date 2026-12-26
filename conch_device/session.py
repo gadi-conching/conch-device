@@ -26,6 +26,7 @@ from conch_device.conch import (
     Effect,
     Ended,
     Guest,
+    Opens,
     Part,
     Spoken,
     Starting,
@@ -39,6 +40,7 @@ from conch_device.voice import OUT_RATE, VoiceError, mp3_to_packets
 
 logger = logging.getLogger(__name__)
 _TRY_AGAIN_LATER = 1013
+_HELLO = "Hi"
 
 
 class Link(Protocol):
@@ -59,6 +61,8 @@ class Game(Protocol):
     async def listening_pass(self, guest: Guest) -> str: ...
 
     async def voice_provider(self, guest: Guest) -> str: ...
+
+    async def lobby(self, guest: Guest) -> str: ...
 
     async def new_game(self, guest: Guest, adventure_id: str) -> str: ...
 
@@ -115,6 +119,7 @@ class BoardSession:
         self._talking = False
         self._talking_since = 0.0
         self._hushed = False
+        self._opened: str | None = None
 
     async def start(self) -> bool:
         """Sign the player in and greet the board. False: turn the board away."""
@@ -150,22 +155,38 @@ class BoardSession:
 
     async def _play(self, guest: Guest) -> None:
         try:
-            if not guest.adventure_ids:
-                raise ConchError("Conch offered no adventures")
             voices = await self._conch.voice_provider(guest)
-            saved = guest.saved_game_id
-            game_id = saved or await self._conch.new_game(guest, guest.adventure_ids[0])
-            over, _ = await self._say(
-                self._conch.opening(guest, game_id, voices, resumed=bool(saved))
-            )
-            if not over:
-                await self._converse(guest, game_id, voices)
+            adventure_id = await self._with_host(guest, voices)
+            if adventure_id:
+                await self._adventure(guest, adventure_id, voices)
             await self._hang_up()
         except (ConchError, HearingError) as error:
             logger.error("The game stopped: %s", error)
             await self._hang_up(_TRY_AGAIN_LATER)
         except RuntimeError:
             return  # the board is gone; nothing left to tell it
+
+    async def _with_host(self, guest: Guest, voices: str) -> str | None:
+        """Talk with the host in the lobby until she opens an adventure.
+        Returns it, or None when the player went quiet first."""
+        lobby = await self._conch.lobby(guest)
+        self._opened = None
+        # Waking the board is a hello: she answers it, so she speaks first.
+        over, _ = await self._say(self._conch.turn(guest, lobby, voices, _HELLO))
+        if not over:
+            await self._converse(guest, lobby, voices)
+        return self._opened
+
+    async def _adventure(self, guest: Guest, adventure_id: str, voices: str) -> None:
+        """Play the adventure: the game the board left there, or a new one."""
+        mine = guest.saved_adventure_id == adventure_id
+        saved = guest.saved_game_id if mine else None
+        game_id = saved or await self._conch.new_game(guest, adventure_id)
+        over, _ = await self._say(
+            self._conch.opening(guest, game_id, voices, resumed=bool(saved))
+        )
+        if not over:
+            await self._converse(guest, game_id, voices)
 
     async def _converse(self, guest: Guest, game_id: str, voices: str) -> None:
         """Listen, play each finished line, speak the reply. Returns when the
@@ -218,6 +239,10 @@ class BoardSession:
         try:
             async for part in parts:
                 if isinstance(part, Ended):
+                    over = True
+                elif isinstance(part, Opens):
+                    # The talk in the lobby is done: the adventure is next.
+                    self._opened = part.adventure_id
                     over = True
                 elif isinstance(part, Unfinished):
                     held = part.text

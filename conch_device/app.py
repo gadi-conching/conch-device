@@ -39,6 +39,11 @@ def create_app(
             await socket.close(code=POLICY_VIOLATION)
             return
         board = board_code(socket.headers)
+        allowed = settings.allowed_boards
+        if allowed is not None and board not in allowed:
+            logger.warning("Turned away a board that is not listed: %s", board or "?")
+            await socket.close(code=POLICY_VIOLATION)
+            return
         if board is None:
             logger.warning("A board did not say who it is: it plays as a guest")
         session = BoardSession(

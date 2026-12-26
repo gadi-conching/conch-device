@@ -16,7 +16,8 @@ Early. Started in December 2026.
   - Playing. Waking the board starts an adventure and its opening is spoken in the game's voices. What the player says is played as a turn and the reply is spoken back.
 - **Built, not yet tried on a board:** the short sounds for picking up, dropping and using things.
 - **Built, not yet tried on a board:** a board is the same player every time, so waking it carries on the game it left. It is told apart by its hardware address and the id its firmware keeps, blended into one code; neither is sent to Conch. A board that sends only one of the two plays as a guest and starts over.
-- **Not done yet:** choosing an adventure by voice (the first one Conch offers is played), starting a saved game over, cutting in, background sounds.
+- **Built, not yet tried on a board:** waking the board is a hello to Conch's host. She answers first, talks with the player about what to play, and the adventure she opens is played.
+- **Not done yet:** building an adventure by voice, picking a character at an adventure's door (the adventure's own first one is played), cutting in, background sounds. A game is only carried on in the adventures Conch lists for voice devices; opening any other one starts it afresh.
 
 ## How the board finds this server
 
@@ -48,10 +49,11 @@ The echo server accepts any board that reaches it. Never run it on a public serv
 
 Wake the board and an adventure starts. The board's speech goes to the same live speech-to-text session the Conch website uses, each finished line is played as a turn, and the reply is spoken in the game's own voices. The player is a guest: a new player each time, with no saved game.
 
-This needs the hosted Conch backend, which is a separate, closed-source service. Four settings, all required:
+This needs the hosted Conch backend, which is a separate, closed-source service. Five settings, all required:
 
 - `CONCH_API_URL`: the Conch backend's address.
 - `CONCH_WEB_URL`: the Conch website's address. The short sounds for picking up, dropping and using things are fetched from it.
+- `ALLOWED_BOARDS`: who may play. `any` lets every board in, which is only right on a private network. Otherwise the codes of the boards that may, separated by commas. A board that is turned away has its code printed, so it can be added.
 - `CONCH_PHONE_SECRET`: the secret Conch signs guests in with.
 - `LISTEN_SILENCE_SECONDS`: how long a board may say nothing before it is hung up on. Listening is paid for while it is open, so there is no default.
 
@@ -71,3 +73,13 @@ uv run ruff check .
 ## License
 
 MIT, see [LICENSE](LICENSE).
+
+## Hosting
+
+On a host that puts its own secure address in front of the server, start it so it trusts the host's word that the visitor came in securely. Otherwise the board is sent to a plain socket and cannot connect:
+
+```sh
+uv run uvicorn --factory conch_device.app:app_from_environment --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips '*'
+```
+
+Only do this where nothing but the host's own front door can reach the server. Keep a list in `ALLOWED_BOARDS`: on the open internet `any` lets strangers play at your cost. `GET /health` answers when the server is up.

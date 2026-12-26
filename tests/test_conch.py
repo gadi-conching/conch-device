@@ -10,6 +10,7 @@ from conch_device.conch import (
     Effect,
     Ended,
     Guest,
+    Opens,
     Spoken,
     Starting,
     Unfinished,
@@ -245,7 +246,9 @@ async def test_a_board_with_its_own_code_signs_in_as_itself_and_finds_its_game()
         )
 
     player = await _conch(handler).sign_in("c" * 64)
-    assert player == Guest("tok", ("adv-1",), saved_game_id="game-7")
+    assert player == Guest(
+        "tok", ("adv-1",), saved_game_id="game-7", saved_adventure_id="adv-1"
+    )
 
 
 async def test_a_saved_game_is_picked_up_not_started_again():
@@ -262,3 +265,35 @@ async def test_a_saved_game_is_picked_up_not_started_again():
         "RESUME_ADVENTURE",
         "START_ADVENTURE",
     ]
+
+
+async def test_the_lobby_is_a_save_of_the_players_own():
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/api/dm/place"
+        assert request.headers["authorization"] == "Bearer player-token"
+        return httpx.Response(200, json={"adventure_state_id": "lobby-1"})
+
+    assert await _conch(handler).lobby(GUEST) == "lobby-1"
+
+
+async def test_the_host_opening_an_adventure_comes_after_her_words():
+    stream = _events(
+        ("sentence", {"text": "Here we go.", "index": 0}),
+        ("audio", {"data": _sound(b"go"), "sentence_index": 0, "final": True}),
+        (
+            "guide",
+            {"cards": [], "open": {"id": "adv-2", "title": "Two"}, "music": None},
+        ),
+        ("done", {}),
+    )
+    conch = _conch(lambda request: httpx.Response(200, text=stream))
+    parts = [part async for part in conch.turn(GUEST, "lobby-1", "v", "the second")]
+    assert parts == [Starting(), Spoken("Here we go.", b"go"), Opens("adv-2")]
+
+
+async def test_a_host_answer_that_opens_nothing_is_only_words():
+    stream = _events(
+        ("guide", {"cards": [{"id": "adv-1"}], "open": None}), ("done", {})
+    )
+    conch = _conch(lambda request: httpx.Response(200, text=stream))
+    assert [p async for p in conch.turn(GUEST, "lobby-1", "v", "what is there")] == []

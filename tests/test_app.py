@@ -6,7 +6,15 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from conch_device.app import create_app
-from conch_device.conch import ConchError, Effect, Ended, Guest, Spoken, Unfinished
+from conch_device.conch import (
+    ConchError,
+    Effect,
+    Ended,
+    Guest,
+    Opens,
+    Spoken,
+    Unfinished,
+)
 from conch_device.config import Settings
 from conch_device.effects import EffectError
 from conch_device.hearing import Heard
@@ -23,6 +31,9 @@ async def _no_wait(_seconds: float) -> None:
     return None
 
 
+LOBBY = "lobby-1"
+
+
 class FakeConch:
     def __init__(
         self,
@@ -31,7 +42,11 @@ class FakeConch:
         fails: str = "",
         replies: list[list] | None = None,
         saved: str | None = None,
+        host: list[list] | None = None,
     ) -> None:
+        # What the host answers in the lobby, line by line. Unless a test
+        # says otherwise she opens the first adventure at once.
+        self._host = [[Opens("adv-1")]] if host is None else list(host)
         self.calls: list[str] = []
         self.boards: list[str | None] = []
         self._saved = saved
@@ -49,7 +64,16 @@ class FakeConch:
         self._did("sign_in")
         self.boards.append(board)
         saved = self._saved if board else None
-        return Guest("player-token", self._adventures, saved_game_id=saved)
+        return Guest(
+            "player-token",
+            self._adventures,
+            saved_game_id=saved,
+            saved_adventure_id="adv-1" if saved else None,
+        )
+
+    async def lobby(self, guest: Guest) -> str:
+        self._did("lobby")
+        return LOBBY
 
     async def listening_pass(self, guest: Guest) -> str:
         self._did("listening_pass")
@@ -71,9 +95,17 @@ class FakeConch:
             yield spoken
 
     async def turn(self, guest: Guest, game_id: str, voice_provider: str, text: str):
-        self._did(f"turn:{text}")
-        for part in self._replies.pop(0) if self._replies else []:
+        if game_id == LOBBY:
+            self._did(f"host:{text}")
+            answers = self._host
+        else:
+            self._did(f"turn:{text}")
+            answers = self._replies
+        for part in answers.pop(0) if answers else []:
             yield part
+
+
+KNOWN_BOARD = {"Device-Id": "AA:BB:CC:00:11:22", "Client-Id": "1111-own-id"}
 
 
 class FakeEffects:
@@ -122,6 +154,7 @@ def _app(
     lines: list[Heard],
     silence: float = 5,
     sessions: list[FakeEars] | None = None,
+    allowed: frozenset[str] | None = None,
 ):
     """``lines`` are said one after another, three pieces of sound apart.
     ``sessions`` instead gives the listening sessions to hand out, in order."""
@@ -139,6 +172,7 @@ def _app(
         "s",
         "https://site.example",
         listen_silence_seconds=silence,
+        allowed_boards=allowed,
     )
     app = create_app(
         settings, conch, FakeEffects(), open_ears=open_ears, sleep=_no_wait
@@ -158,6 +192,18 @@ def _spoken_until_stop(socket) -> tuple[list[dict], int]:
         else:
             messages.append(json.loads(message["text"]))
     return messages, packets
+
+
+def test_the_server_says_it_is_up():
+    client, _ = _app(FakeConch(), [], [])
+    assert client.get("/health").json() == {"status": "ok"}
+
+
+def test_behind_a_secure_address_the_board_is_sent_to_a_secure_socket():
+    client, _ = _app(FakeConch(), [], [])
+    client.base_url = "https://bridge.example"
+    answer = client.post("/device/ota/", json={}).json()
+    assert answer["websocket"]["url"] == "wss://bridge.example/device/ws"
 
 
 def test_the_board_is_told_where_the_socket_is():
@@ -203,7 +249,9 @@ def test_waking_the_board_starts_a_game_and_speaks_its_opening():
     assert conch.calls == [
         "sign_in",
         "voice_provider",
-        "new_game:adv-1",  # the first adventure Conch offers
+        "lobby",
+        "host:Hi",  # waking the board is a hello to the host
+        "new_game:adv-1",  # the adventure she opened
         "opening:game-9:some-voices",
         "listening_pass",
         "turn:open the door",
@@ -350,7 +398,7 @@ def test_a_long_silence_ends_the_session():
 
 
 @pytest.mark.parametrize(
-    "step", ["voice_provider", "new_game", "opening", "listening_pass"]
+    "step", ["voice_provider", "lobby", "new_game", "opening", "listening_pass"]
 )
 def test_the_board_is_hung_up_on_when_conch_fails_mid_game(step):
     client, _ = _app(FakeConch(fails=step), [], [])
@@ -362,14 +410,64 @@ def test_the_board_is_hung_up_on_when_conch_fails_mid_game(step):
             socket.receive_json()
 
 
-def test_the_board_is_hung_up_on_when_conch_offers_no_adventures():
-    client, _ = _app(FakeConch(adventures=()), [], [])
+def test_the_host_speaks_first_and_opens_what_the_player_asks_for():
+    conch = FakeConch(
+        opening=[Spoken("A ship at dawn.", CLIP)],
+        host=[
+            [Spoken("Hello! What would you like to play?", CLIP)],
+            [Spoken("Good choice.", CLIP), Opens("adv-2")],
+        ],
+    )
+    client, _ = _app(conch, [], [Heard("something at sea", True)])
     with client.websocket_connect("/device/ws") as socket:
         socket.send_json(HELLO)
         socket.receive_json()
         socket.send_json(LISTEN)
+        greeting, _ = _spoken_until_stop(socket)
+        _talk(socket)
+        assert socket.receive_json()["text"] == "something at sea"
+        answer, _ = _spoken_until_stop(socket)
+        opening, _ = _spoken_until_stop(socket)
+    said = [m["text"] for m in greeting + answer + opening if m.get("text")]
+    assert said == [
+        "Hello! What would you like to play?",
+        "Good choice.",
+        "A ship at dawn.",
+    ]
+    assert conch.calls[2:7] == [
+        "lobby",
+        "host:Hi",
+        "listening_pass",
+        "host:something at sea",
+        "new_game:adv-2",
+    ]
+
+
+def test_a_saved_game_is_carried_on_only_in_its_own_adventure():
+    conch = FakeConch(
+        opening=[Spoken("New ground.", CLIP)], saved="game-7", host=[[Opens("adv-2")]]
+    )
+    client, _ = _app(conch, [], [])
+    with client.websocket_connect("/device/ws", headers=KNOWN_BOARD) as socket:
+        socket.send_json(HELLO)
+        socket.receive_json()
+        socket.send_json(LISTEN)
+        _spoken_until_stop(socket)
+    assert "new_game:adv-2" in conch.calls
+    assert "opening:game-9:some-voices" in conch.calls
+
+
+def test_a_board_that_goes_quiet_in_the_lobby_is_hung_up_on_with_no_game():
+    conch = FakeConch(host=[[Spoken("Hello!", CLIP)]])
+    client, _ = _app(conch, [], [], silence=0.05)
+    with client.websocket_connect("/device/ws") as socket:
+        socket.send_json(HELLO)
+        socket.receive_json()
+        socket.send_json(LISTEN)
+        _spoken_until_stop(socket)
         with pytest.raises(WebSocketDisconnect):
             socket.receive_json()
+    assert not [c for c in conch.calls if c.startswith(("new_game", "opening"))]
 
 
 def test_a_board_is_turned_away_when_conch_cannot_sign_it_in():
@@ -378,9 +476,6 @@ def test_a_board_is_turned_away_when_conch_cannot_sign_it_in():
         socket.send_json(HELLO)
         with pytest.raises(WebSocketDisconnect):
             socket.receive_json()
-
-
-KNOWN_BOARD = {"Device-Id": "AA:BB:CC:00:11:22", "Client-Id": "1111-own-id"}
 
 
 def test_a_board_that_says_who_it_is_carries_on_its_saved_game():
@@ -419,6 +514,26 @@ def test_a_board_that_does_not_say_who_it_is_plays_as_a_guest():
         _spoken_until_stop(socket)
     assert conch.boards == [None]
     assert "new_game:adv-1" in conch.calls
+
+
+def test_only_listed_boards_get_in_when_a_list_is_kept(caplog):
+    listed = board_code({k.lower(): v for k, v in KNOWN_BOARD.items()})
+    conch = FakeConch(opening=[Spoken("Once.", CLIP)])
+    client, _ = _app(conch, [], [], allowed=frozenset({listed}))
+    with client.websocket_connect("/device/ws", headers=KNOWN_BOARD) as socket:
+        socket.send_json(HELLO)
+        assert socket.receive_json()["type"] == "hello"
+
+    stranger = {**KNOWN_BOARD, "Client-Id": "another-own-id"}
+    for headers in (stranger, {"Device-Id": KNOWN_BOARD["Device-Id"]}, {}):
+        with client.websocket_connect("/device/ws", headers=headers) as socket:
+            socket.send_json(HELLO)
+            with pytest.raises(WebSocketDisconnect):
+                socket.receive_json()
+    assert conch.calls.count("sign_in") == 1  # the others never reached Conch
+    # The code of a board that was turned away is shown, so it can be listed.
+    unlisted = board_code({k.lower(): v for k, v in stranger.items()})
+    assert unlisted in caplog.text
 
 
 def test_a_socket_that_does_not_say_hello_is_closed():
