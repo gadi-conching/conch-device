@@ -17,6 +17,8 @@ _PATHS = {
     "pickup": "/audio/sfx/pickup-1.mp3",
     "drop": "/audio/sfx/drop-2.mp3",
     "use": "/audio/sfx/use-2.mp3",
+    # What the website plays as an adventure begins, before its prologue.
+    "intro": "/audio/intro_sound.mp3",
 }
 _REPEAT_GAP_SECONDS = 0.13
 _MAX_REPEATS = 5

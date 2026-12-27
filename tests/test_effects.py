@@ -59,3 +59,14 @@ async def test_a_sound_that_cannot_be_had_is_an_error(answer):
     effects = _effects(lambda request: answer)
     with pytest.raises(EffectError):
         await effects.packets("pickup", 1)
+
+
+async def test_the_intro_sound_is_the_one_the_website_plays():
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.path)
+        return httpx.Response(200, content=CLIP)
+
+    assert await _effects(handler).packets("intro", 1)
+    assert seen == ["/audio/intro_sound.mp3"]

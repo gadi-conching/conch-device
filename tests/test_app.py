@@ -118,13 +118,16 @@ KNOWN_BOARD = {"Device-Id": "AA:BB:CC:00:11:22", "Client-Id": "1111-own-id"}
 
 
 class FakeEffects:
-    def __init__(self) -> None:
+    def __init__(self, intro: bool = False) -> None:
         self.asked: list[tuple[str, int]] = []
+        self._intro = intro
 
     async def packets(self, kind: str, count: int) -> tuple[bytes, ...] | None:
         self.asked.append((kind, count))
         if kind == "broken":
             raise EffectError("broken: the website answered 404")
+        if kind == "intro" and self._intro:
+            return mp3_to_packets(CLIP)
         return mp3_to_packets(CLIP) if kind == "pickup" else None
 
 
@@ -190,6 +193,7 @@ def _app(
     allowed: frozenset[str] | None = None,
     curious: bool = False,
     background: FakeBackground | None = None,
+    effects: FakeEffects | None = None,
 ):
     """``lines`` are said one after another, three pieces of sound apart.
     ``sessions`` instead gives the listening sessions to hand out, in order."""
@@ -213,7 +217,7 @@ def _app(
     app = create_app(
         settings,
         conch,
-        FakeEffects(),
+        effects or FakeEffects(),
         open_ears=open_ears,
         sleep=_no_wait,
         curious=curious,
@@ -805,3 +809,40 @@ def test_a_line_is_still_spoken_when_the_place_s_sound_cannot_be_had():
     packets = _hear_the_opening(FakeConch(opening=opening), background)
     assert packets == 2 * len(mp3_to_packets(CLIP))
     assert background.asked == [RAIN]  # not asked again for every line
+
+
+def _hear_a_game_begin(conch: FakeConch, effects: FakeEffects) -> int:
+    client, _ = _app(conch, [], [], silence=0.05, effects=effects)
+    with client.websocket_connect("/device/ws", headers=KNOWN_BOARD) as socket:
+        socket.send_json(HELLO)
+        socket.receive_json()
+        socket.send_json(LISTEN)
+        _, packets = _spoken_until_stop(socket)
+    return packets
+
+
+def test_a_new_game_begins_with_the_intro_sound_then_its_opening():
+    effects = FakeEffects(intro=True)
+    packets = _hear_a_game_begin(FakeConch(opening=[Spoken("Dawn.", CLIP)]), effects)
+    assert effects.asked == [("intro", 1)]
+    assert packets == 2 * len(mp3_to_packets(CLIP))  # the sound, then the line
+
+
+def test_a_game_carried_on_has_no_intro_sound():
+    effects = FakeEffects(intro=True)
+    conch = FakeConch(opening=[Spoken("Where were we.", CLIP)], saved="game-7")
+    packets = _hear_a_game_begin(conch, effects)
+    assert effects.asked == []
+    assert packets == len(mp3_to_packets(CLIP))
+
+
+def test_a_game_still_begins_when_the_intro_sound_cannot_be_had():
+    class NoIntro(FakeEffects):
+        async def packets(self, kind: str, count: int):
+            self.asked.append((kind, count))
+            raise EffectError("intro: the website answered 404")
+
+    effects = NoIntro()
+    packets = _hear_a_game_begin(FakeConch(opening=[Spoken("Dawn.", CLIP)]), effects)
+    assert effects.asked == [("intro", 1)]
+    assert packets == len(mp3_to_packets(CLIP))

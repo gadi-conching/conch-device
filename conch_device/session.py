@@ -53,6 +53,8 @@ from conch_device.pacing import LEAD_SECONDS, STARTUP_SECONDS, Pacer
 from conch_device.sound import OpusToPcm
 from conch_device.voice import OUT_RATE, VoiceError, mp3_to_packets, spoken_over
 
+_INTRO = Effect("intro", 1)
+
 logger = logging.getLogger(__name__)
 _TRY_AGAIN_LATER = 1013
 _HELLO = "Hi"
@@ -315,6 +317,11 @@ class BoardSession:
         if saved:
             await self._conch.take(guest, saved)
         game_id = saved or await self._conch.new_game(guest, adventure_id)
+        if not saved:
+            # The website sets a new game apart from the talk before it with
+            # this sound. It lets the prologue come in over the sound's tail;
+            # here the sound plays whole first.
+            await self._sound(_INTRO)
         over, _ = await self._say(
             self._conch.opening(guest, game_id, voices, resumed=bool(saved))
         )
