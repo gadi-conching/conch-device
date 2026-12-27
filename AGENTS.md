@@ -26,7 +26,7 @@ One folder, `conch_device/`, one job per file.
 | `config.py` | The six settings, read once, each one required |
 | `identity.py` | Blends what a board says about itself into one lasting code |
 | `board.py` | The messages a board and its server exchange. No network, no sound |
-| `session.py` | One board from waking to hanging up: who speaks, who listens, what is played |
+| `session.py` | One board from waking to hanging up: the visit from the host to an adventure's door, the game and back; who speaks, who listens, what is played |
 | `commands.py` | The few words that are for the board itself ("louder", "status") |
 | `conch.py` | Everything asked of the Conch backend, and reading its answers |
 | `hearing.py` | Live speech to text |

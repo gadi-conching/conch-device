@@ -5,13 +5,18 @@ import httpx
 import pytest
 
 from conch_device.conch import (
+    Builds,
     Conch,
     ConchError,
+    Decides,
+    Door,
     Effect,
     Ended,
     Guest,
     Opens,
+    Picks,
     Place,
+    Space,
     Spoken,
     Starting,
     Unfinished,
@@ -370,3 +375,126 @@ async def test_the_voice_setting_is_remembered_for_a_while():
     assert await conch.voice_provider(GUEST) == "voices-1"  # no second request
     now += 600
     assert await conch.voice_provider(GUEST) == "voices-2"  # looked up afresh
+
+
+VIEW = {
+    "title": "A Quiet Harbour",
+    "pitch": "Something is wrong with the tide.",
+    "info": "About 25 min",
+    "has_save": True,
+    "characters": [
+        {"id": "b1", "name": "First", "about": "Keeps the light."},
+        {"id": "b2", "name": "Second", "about": ""},
+    ],
+}
+
+
+async def test_the_door_of_an_adventure_is_asked_as_the_player():
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(
+            200, json={"view": VIEW, "save_id": "save-7", "music": "https://x/sea.mp3"}
+        )
+
+    door = await _conch(handler).door(GUEST, "adv-1")
+    assert seen[0].method == "GET" and seen[0].url.path == "/api/dm/door/adv-1"
+    assert seen[0].headers["authorization"] == "Bearer player-token"
+    assert door == Door("adv-1", VIEW, "save-7", "https://x/sea.mp3", "b1")
+    # What is sent with each line said there: the door, and who is picked.
+    assert door.shown() == {**VIEW, "picked_id": "b1"}
+    assert door.picking("b2").shown()["picked_id"] == "b2"
+    assert door.picked == "b1"  # the first door is not changed
+
+
+async def test_a_door_with_no_characters_picks_nobody():
+    answer = {"view": {**VIEW, "characters": []}, "save_id": None, "music": None}
+    door = await _conch(lambda request: httpx.Response(200, json=answer)).door(
+        GUEST, "adv-1"
+    )
+    assert door.picked is None and door.save_id is None and door.music is None
+
+
+async def test_a_door_that_does_not_open_is_an_error():
+    conch = _conch(lambda request: httpx.Response(404, json={"detail": "nope"}))
+    with pytest.raises(ConchError, match="door"):
+        await conch.door(GUEST, "adv-1")
+
+
+async def test_a_line_said_at_a_door_carries_the_door():
+    seen: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content))
+        return httpx.Response(200, text=_events(("done", {})))
+
+    conch = _conch(handler)
+    view = {**VIEW, "picked_id": "b1"}
+    [p async for p in conch.turn(GUEST, "lobby-1", "v", "who is she", view)]
+    [p async for p in conch.turn(GUEST, "lobby-1", "v", "hello")]
+    assert seen[0]["guide_view"] == view
+    assert "guide_view" not in seen[1]
+
+
+async def test_what_is_decided_at_the_door_comes_after_the_words():
+    stream = _events(
+        ("sentence", {"text": "Second it is.", "index": 0}),
+        ("audio", {"data": _sound(b"ok"), "sentence_index": 0, "final": True}),
+        ("guide", {"cards": [], "open": None, "character": "b2", "action": "play"}),
+        ("done", {}),
+    )
+    conch = _conch(lambda request: httpx.Response(200, text=stream))
+    parts = [part async for part in conch.turn(GUEST, "lobby-1", "v", "second, go")]
+    assert parts == [
+        Starting(),
+        Spoken("Second it is.", b"ok"),
+        Picks("b2"),
+        Decides("play"),
+    ]
+
+
+async def test_an_action_conch_does_not_have_at_a_door_decides_nothing():
+    stream = _events(("guide", {"action": "dance", "character": None}), ("done", {}))
+    conch = _conch(lambda request: httpx.Response(200, text=stream))
+    assert [p async for p in conch.turn(GUEST, "lobby-1", "v", "dance")] == []
+
+
+async def test_the_host_agreeing_to_build_comes_with_the_idea():
+    stream = _events(
+        ("guide", {"cards": [], "open": None, "start": True, "idea": "a lighthouse"}),
+        ("done", {}),
+    )
+    conch = _conch(lambda request: httpx.Response(200, text=stream))
+    parts = [part async for part in conch.turn(GUEST, "lobby-1", "v", "let us build")]
+    assert parts == [Builds("a lighthouse")]
+
+
+async def test_an_empty_space_is_opened_for_a_new_adventure():
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(
+            200, json={"adventure_id": "adv-new", "slug": "x", "character_id": "me"}
+        )
+
+    assert await _conch(handler).empty_space(GUEST) == Space("adv-new", "me")
+    assert seen[0].method == "POST" and seen[0].url.path == "/api/adventures/cj/start"
+    assert seen[0].headers["authorization"] == "Bearer player-token"
+
+
+async def test_a_new_game_can_be_started_as_a_chosen_character():
+    seen: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content))
+        return httpx.Response(200, json={"id": "game-1"})
+
+    conch = _conch(handler)
+    await conch.new_game(GUEST, "adv-1", "b2")
+    await conch.new_game(GUEST, "adv-1")
+    assert seen == [
+        {"adventure_id": "adv-1", "character_id": "b2"},
+        {"adventure_id": "adv-1"},
+    ]

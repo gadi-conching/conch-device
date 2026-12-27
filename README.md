@@ -14,6 +14,7 @@ Early. Started in December 2026. One real board so far: a Spotpear ESP32S3-MAX35
 
 - An echo test: the board connects with no sign-up code and hears its own microphone played back.
 - Waking the board is a hello to Conch's host. She answers first and talks with the player about what to play. The adventure she opens is played, in the game's own voices, and each thing the player says is played as a turn.
+- Written and covered by tests, not yet tried on a board: the same visit as on the Conch website. At the door of the adventure she opens, the narrator answers about it, the player picks who to be, and he starts it or sends them back. When the host agrees to build a new adventure, an empty space opens and she builds in it what the player asks for. When an adventure ends, the host receives the player again.
 - A few words are for the board itself and never reach the game. "Volume up" was tried. See "Words for the board" below.
 - The board is answered the moment it connects, while signing in and the rest are got ready side by side.
 - Running on a public host, with a list of the boards that may play.
@@ -21,7 +22,7 @@ Early. Started in December 2026. One real board so far: a Spotpear ESP32S3-MAX35
 
 **Built, not yet tried on a board:**
 
-- A board is the same player every time, so waking it carries on the game it left, in any adventure. It is told apart by its hardware address and the id its firmware keeps, blended into one code. Neither is sent to Conch. A board that sends only one of the two plays as a guest and starts over.
+- A board is the same player every time, so the game it left in an adventure is still there: at that adventure's door the narrator offers to carry on. It is told apart by its hardware address and the id its firmware keeps, blended into one code. Neither is sent to Conch. A board that sends only one of the two plays as a guest and starts over.
 - The short sounds for picking up, dropping and using things.
 - A new game begins with the intro sound the website plays, then its prologue. A game carried on has none.
 - The sound of the place the game is in (rain, a crowd) goes quietly under each spoken line. The board plays one stream and stops playing while it listens, so the place is heard under the voice only.
@@ -29,7 +30,7 @@ Early. Started in December 2026. One real board so far: a Spotpear ESP32S3-MAX35
 - "Brighter", "dimmer" and "status".
 - A board that can change its screen's theme is asked for the dark one when it connects, so listening and speaking are not on a white screen.
 
-**Not done yet:** building an adventure by voice, picking who to play (the adventure's own first character is played), cutting in while the board speaks, the sound of a place during the player's own turn, and pairing a board to a Conch account.
+**Not done yet:** cutting in while the board speaks, the sound of a place during the player's own turn, and pairing a board to a Conch account.
 
 **Tried and failed:** changing the wake words. See [what we learned from the board](docs/notes-from-the-board.md).
 
@@ -67,7 +68,7 @@ The echo server accepts any board that reaches it. Never run it on a public serv
 
 ## Playing
 
-Wake the board and Conch's host says hello. Tell her what you feel like playing, and the adventure she opens begins. The board's speech goes to the same live speech-to-text session the Conch website uses, each finished line is played as a turn, and the reply is spoken in the game's own voices.
+Wake the board and Conch's host says hello. Tell her what you feel like playing, or that you want to build an adventure of your own. At the door of the one she opens, the narrator tells you about it and starts it when you say so. The board's speech goes to the same live speech-to-text session the Conch website uses, each finished line is played as a turn, and the reply is spoken in the game's own voices.
 
 This needs the hosted Conch backend, which is a separate, closed-source service, and its secret. Six settings, all required. Copy `.env.example` to `.env` and fill it in:
 

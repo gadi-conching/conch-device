@@ -5,6 +5,11 @@
 - ``POST /api/stt/elevenlabs-token`` gives that player a single-use pass for
   one live speech-to-text session, so no speech key is kept here.
 - ``GET /api/settings/global`` names the voices that are live on Conch.
+- ``POST /api/dm/place`` finds the player's place in the lobby, where the
+  host receives them; ``GET /api/dm/door/{adventure}`` is one adventure's
+  door, where the narrator answers about it.
+- ``POST /api/adventures/cj/start`` opens an empty space to build a new
+  adventure in.
 - ``POST /api/adventure-states`` starts a game.
 - ``POST /api/adventures/logic/stream`` plays one step of it and streams the
   reply: each sentence's text, then its sound as MP3. A plain action can come
@@ -17,7 +22,7 @@ import json
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import httpx
@@ -96,6 +101,63 @@ class Opens:
 
 
 @dataclass(frozen=True)
+class Builds:
+    """The host agreed to build a new adventure with the player: time to
+    open an empty space. ``idea`` is what the player said they want."""
+
+    idea: str
+
+
+@dataclass(frozen=True)
+class Picks:
+    """At an adventure's door the narrator picked who the player will be."""
+
+    character_id: str
+
+
+@dataclass(frozen=True)
+class Decides:
+    """At an adventure's door the narrator did what the player asked:
+    ``play`` a new game, ``continue`` the one left there, or go ``back`` to
+    the host."""
+
+    action: str
+
+
+# What can be decided at a door. Anything else Conch sends decides nothing.
+_AT_A_DOOR = ("play", "continue", "back")
+
+
+@dataclass(frozen=True)
+class Door:
+    """One adventure's door. ``view`` is what the narrator answers from
+    there, as Conch gave it; ``save_id`` the game the player left in it;
+    ``music`` its own opening music; ``picked`` who the player will be."""
+
+    adventure_id: str
+    view: dict[str, Any]
+    save_id: str | None
+    music: str | None
+    picked: str | None
+
+    def picking(self, character_id: str) -> "Door":
+        return replace(self, picked=character_id)
+
+    def shown(self) -> dict[str, Any]:
+        """What goes with each line said at this door."""
+        return {**self.view, "picked_id": self.picked}
+
+
+@dataclass(frozen=True)
+class Space:
+    """A new adventure that is only an empty space, and the character its
+    maker is in it."""
+
+    adventure_id: str
+    character_id: str
+
+
+@dataclass(frozen=True)
 class Unfinished:
     """The player stopped mid-sentence. Conch did nothing with the words:
     say them again in front of whatever the player says next."""
@@ -108,7 +170,36 @@ class Ended:
     """The adventure is over."""
 
 
-Part = Starting | Spoken | Effect | Opens | Unfinished | Ended | Place
+Part = (
+    Starting
+    | Spoken
+    | Effect
+    | Opens
+    | Builds
+    | Picks
+    | Decides
+    | Unfinished
+    | Ended
+    | Place
+)
+
+
+def _guided(data: dict[str, Any]) -> list[Part]:
+    """What a guide's answer asks for besides its words: the host opens an
+    adventure or agrees to build one; at a door the narrator picks a
+    character, then starts, carries on or goes back."""
+    asked: list[Part] = []
+    opened = data.get("open")
+    if isinstance(opened, dict) and isinstance(opened.get("id"), str):
+        asked.append(Opens(opened["id"]))
+    if data.get("start") is True:
+        idea = data.get("idea")
+        asked.append(Builds(idea.strip() if isinstance(idea, str) else ""))
+    if isinstance(data.get("character"), str) and data["character"]:
+        asked.append(Picks(data["character"]))
+    if data.get("action") in _AT_A_DOOR:
+        asked.append(Decides(data["action"]))
+    return asked
 
 
 class Conch:
@@ -193,13 +284,53 @@ class Conch:
         self._voices = (voices, now)
         return voices
 
-    async def new_game(self, guest: Guest, adventure_id: str) -> str:
+    async def door(self, guest: Guest, adventure_id: str) -> Door:
+        """An adventure's door: what the narrator answers from there. The
+        first character is the one picked until the player asks for another,
+        as on the website."""
         answer = await self._ask(
-            "new game",
+            "door", "GET", f"/api/dm/door/{adventure_id}", headers=_as(guest)
+        )
+        view = answer.get("view") if isinstance(answer, dict) else None
+        if not isinstance(view, dict):
+            raise ConchError("door: Conch's answer had no view")
+        characters = view.get("characters")
+        first = characters[0] if isinstance(characters, list) and characters else None
+        picked = first.get("id") if isinstance(first, dict) else None
+        save, music = answer.get("save_id"), answer.get("music")
+        return Door(
+            adventure_id,
+            view,
+            save if isinstance(save, str) and save else None,
+            music if isinstance(music, str) and music else None,
+            picked if isinstance(picked, str) else None,
+        )
+
+    async def empty_space(self, guest: Guest) -> Space:
+        """A new adventure of the player's own with nothing in it yet, to
+        build by talking with the host."""
+        answer = await self._ask(
+            "empty space",
             "POST",
-            "/api/adventure-states",
-            json={"adventure_id": adventure_id},
+            "/api/adventures/cj/start",
+            json={},
             headers=_as(guest),
+        )
+        return Space(
+            _field(answer, "adventure_id", "empty space"),
+            _field(answer, "character_id", "empty space"),
+        )
+
+    async def new_game(
+        self, guest: Guest, adventure_id: str, character_id: str | None = None
+    ) -> str:
+        """Start a game, as ``character_id`` when one was picked. Conch keeps
+        one game for a player in an adventure: a new one replaces the old."""
+        asked = {"adventure_id": adventure_id}
+        if character_id:
+            asked = {**asked, "character_id": character_id}
+        answer = await self._ask(
+            "new game", "POST", "/api/adventure-states", json=asked, headers=_as(guest)
         )
         return _field(answer, "id", "new game")
 
@@ -218,12 +349,19 @@ class Conch:
         )
 
     def turn(
-        self, guest: Guest, game_id: str, voice_provider: str, text: str
+        self,
+        guest: Guest,
+        game_id: str,
+        voice_provider: str,
+        text: str,
+        view: dict[str, Any] | None = None,
     ) -> AsyncIterator[Part]:
-        """Play what the player said out loud."""
-        return self._reply(
-            "turn", guest, game_id, voice_provider, {"text": text, "voice_input": True}
-        )
+        """Play what the player said out loud. ``view``: the line is said at
+        an adventure's door (``Door.shown``), so the narrator answers it."""
+        body: dict[str, Any] = {"text": text, "voice_input": True}
+        if view is not None:
+            body = {**body, "guide_view": view}
+        return self._reply("turn", guest, game_id, voice_provider, body)
 
     async def _reply(
         self,
@@ -268,11 +406,8 @@ class Conch:
                             data["kind"], count if isinstance(count, int) else 1
                         )
                     elif name == "guide":
-                        opened = data.get("open")
-                        if isinstance(opened, dict) and isinstance(
-                            opened.get("id"), str
-                        ):
-                            yield Opens(opened["id"])
+                        for asked in _guided(data):
+                            yield asked
                     elif name == "incomplete_input":
                         yield Unfinished(str(data.get("text") or "").strip())
                     elif name == "state" and data.get("is_completed"):

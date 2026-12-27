@@ -9,12 +9,17 @@ from starlette.websockets import WebSocketDisconnect
 from conch_device.app import create_app
 from conch_device.background import BackgroundError
 from conch_device.conch import (
+    Builds,
     ConchError,
+    Decides,
+    Door,
     Effect,
     Ended,
     Guest,
     Opens,
+    Picks,
     Place,
+    Space,
     Spoken,
     Unfinished,
 )
@@ -47,8 +52,16 @@ class FakeConch:
         saved: str | None = None,
         host: list[list] | None = None,
         breaks: str | None = None,
+        door: list[list] | None = None,
+        music: str | None = None,
     ) -> None:
         self._breaks = breaks
+        # What the narrator answers at an adventure's door, line by line.
+        # Unless a test says otherwise he starts it at once: the game left
+        # there if there is one, else a new game.
+        self._door = None if door is None else list(door)
+        self._music = music
+        self.played_as: list[str | None] = []
         # What the host answers in the lobby, line by line. Unless a test
         # says otherwise she opens the first adventure at once.
         self._host = [[Opens("adv-1")]] if host is None else list(host)
@@ -92,8 +105,22 @@ class FakeConch:
         self._did("voice_provider")
         return "some-voices"
 
-    async def new_game(self, guest: Guest, adventure_id: str) -> str:
+    async def door(self, guest: Guest, adventure_id: str) -> Door:
+        self._did(f"door:{adventure_id}")
+        saved = guest.saved_in(adventure_id)
+        if self._door is None:
+            self._door = [[Decides("continue" if saved else "play")]]
+        return Door(adventure_id, {"title": "One"}, saved, self._music, "hero-1")
+
+    async def empty_space(self, guest: Guest) -> Space:
+        self._did("empty_space")
+        return Space("adv-new", "weaver-1")
+
+    async def new_game(
+        self, guest: Guest, adventure_id: str, character_id: str | None = None
+    ) -> str:
         self._did(f"new_game:{adventure_id}")
+        self.played_as.append(character_id)
         return "game-9"
 
     async def opening(
@@ -103,8 +130,19 @@ class FakeConch:
         for spoken in self._opening:
             yield spoken
 
-    async def turn(self, guest: Guest, game_id: str, voice_provider: str, text: str):
-        if game_id == LOBBY:
+    async def turn(
+        self,
+        guest: Guest,
+        game_id: str,
+        voice_provider: str,
+        text: str,
+        view: dict | None = None,
+    ):
+        if view is not None:
+            assert game_id == LOBBY  # a door is a place in the lobby
+            self._did(f"dm:{text}:{view['picked_id']}")
+            answers = self._door or []
+        elif game_id == LOBBY:
             self._did(f"host:{text}")
             answers = self._host
         else:
@@ -305,7 +343,9 @@ def test_waking_the_board_starts_a_game_and_speaks_its_opening():
         "lobby",
         "take:lobby-1",  # this sign-in holds the save, not an earlier one
         "host:Hi",  # waking the board is a hello to the host
-        "new_game:adv-1",  # the adventure she opened
+        "door:adv-1",  # the adventure she opened
+        "dm:Hi:hero-1",  # arriving at its door is a hello to the narrator
+        "new_game:adv-1",
         "opening:game-9:some-voices",
         "listening_pass",
         "turn:open the door",
@@ -371,17 +411,23 @@ def test_an_unfinished_sentence_is_joined_to_what_comes_next():
     assert conch.calls[-2:] == ["turn:open the", "turn:open the door"]
 
 
-def test_the_board_is_hung_up_on_after_the_last_line_of_the_adventure():
-    conch = FakeConch(replies=[[Spoken("You made it out.", CLIP), Ended()]])
-    client, _ = _app(conch, [], [Heard("run", True)])
+def test_after_the_last_line_of_the_adventure_the_host_receives_the_player_again():
+    conch = FakeConch(
+        replies=[[Spoken("You made it out.", CLIP), Ended()]],
+        host=[[Opens("adv-1")], [Spoken("Welcome back.", CLIP)]],
+    )
+    client, _ = _app(conch, [], [Heard("run", True)], silence=0.05)
     with client.websocket_connect("/device/ws") as socket:
         socket.send_json(HELLO)
         socket.receive_json()
         _talk(socket)
         socket.receive_json()
         _spoken_until_stop(socket)  # the last line is still spoken in full
-        with pytest.raises(WebSocketDisconnect):
+        back, _ = _spoken_until_stop(socket)
+        with pytest.raises(WebSocketDisconnect):  # then nobody says a word
             socket.receive_json()
+    assert [m["text"] for m in back if m.get("text")] == ["Welcome back."]
+    assert conch.calls.count("host:Hi") == 2
 
 
 def test_listening_is_opened_again_when_the_speech_service_ends_it():
@@ -562,12 +608,14 @@ def test_the_host_speaks_first_and_opens_what_the_player_asks_for():
         "Good choice.",
         "A ship at dawn.",
     ]
-    assert conch.calls[2:8] == [
+    assert conch.calls[2:10] == [
         "lobby",
         "take:lobby-1",
         "host:Hi",
         "listening_pass",
         "host:something at sea",
+        "door:adv-2",
+        "dm:Hi:hero-1",
         "new_game:adv-2",
     ]
 
@@ -897,3 +945,113 @@ def test_a_board_with_no_such_ability_is_not_asked_to_go_dark():
         socket.send_json(LISTEN)
         shown, _ = _spoken_until_stop(socket)  # the next thing sent is speech
     assert all(m.get("type") != "mcp" for m in shown)
+
+
+def _a_visit(conch: FakeConch, talks: list[list[str]], background=None) -> list[str]:
+    """Wake the board and return every line it was spoken until it was hung
+    up on for saying nothing more. ``talks``: what the player says each time
+    the board listens to them, in order; after the last, nothing."""
+    said: list[str] = []
+    sessions = [FakeEars([(0, Heard(line, True)) for line in talk]) for talk in talks]
+    client, _ = _app(
+        conch, [], [], silence=0.2, sessions=sessions, background=background
+    )
+    with client.websocket_connect("/device/ws") as socket:
+        socket.send_json(HELLO)
+        socket.receive_json()
+        socket.send_json(LISTEN)
+        while True:
+            message = socket.receive()
+            if message["type"] == "websocket.close":
+                break
+            if message.get("text"):
+                told = json.loads(message["text"])
+                if told.get("type") == "tts" and told.get("text"):
+                    said.append(told["text"])
+    return said
+
+
+def test_at_the_door_the_narrator_answers_picks_a_character_and_starts():
+    conch = FakeConch(
+        opening=[Spoken("Dawn.", CLIP)],
+        door=[
+            [Spoken("This is One. Who will you be?", CLIP)],
+            [Spoken("The second, then.", CLIP), Picks("hero-2")],
+            [Spoken("Here we go.", CLIP), Decides("play")],
+        ],
+    )
+    said = _a_visit(conch, [["the second one", "play"]])
+    assert said == [
+        "This is One. Who will you be?",
+        "The second, then.",
+        "Here we go.",
+        "Dawn.",
+    ]
+    at_the_door = [call for call in conch.calls if call.startswith("dm:")]
+    # The pick is sent back with the next line, as the website does.
+    assert at_the_door == ["dm:Hi:hero-1", "dm:the second one:hero-1", "dm:play:hero-2"]
+    assert conch.played_as == ["hero-2"]
+
+
+def test_going_back_from_the_door_returns_to_the_host():
+    conch = FakeConch(
+        host=[[Opens("adv-1")], [Spoken("What else, then?", CLIP)]],
+        door=[[Spoken("Back you go.", CLIP), Decides("back")]],
+    )
+    assert _a_visit(conch, []) == ["Back you go.", "What else, then?"]
+    assert not [c for c in conch.calls if c.startswith(("new_game", "opening"))]
+
+
+def test_a_board_that_goes_quiet_at_the_door_is_hung_up_on_with_no_game():
+    conch = FakeConch(door=[[Spoken("Ready when you are.", CLIP)]])
+    assert _a_visit(conch, []) == ["Ready when you are."]
+    assert not [c for c in conch.calls if c.startswith(("new_game", "opening"))]
+    assert conch.calls.count("host:Hi") == 1
+
+
+def test_a_new_game_is_started_over_a_saved_one_when_the_player_asks():
+    conch = FakeConch(
+        opening=[Spoken("Once.", CLIP)], saved="game-7", door=[[Decides("play")]]
+    )
+    client, _ = _app(conch, [], [])
+    with client.websocket_connect("/device/ws", headers=KNOWN_BOARD) as socket:
+        socket.send_json(HELLO)
+        socket.receive_json()
+        _talk(socket)
+        _spoken_until_stop(socket)
+    assert "new_game:adv-1" in conch.calls
+    assert "opening:game-9:some-voices" in conch.calls
+
+
+def test_the_door_sounds_of_the_adventures_own_music_not_the_lobbys():
+    conch = FakeConch(
+        music=RAIN,
+        host=[[Place("https://sounds.example/lobby.mp3"), Opens("adv-1")]],
+        door=[[Place("https://sounds.example/lobby.mp3"), Spoken("Ready?", CLIP)]],
+    )
+    background = FakeBackground()
+    assert _a_visit(conch, [], background) == ["Ready?"]
+    assert background.asked == [RAIN]
+
+
+def test_the_host_agreeing_to_build_opens_an_empty_space_and_says_the_idea_there():
+    conch = FakeConch(
+        opening=[Spoken("Nothing is here yet.", CLIP)],
+        host=[[Spoken("Let us make it.", CLIP), Builds("a lighthouse")]],
+        replies=[[Spoken("A lighthouse. Who lives there?", CLIP)]],
+    )
+    said = _a_visit(conch, [])
+    assert said == [
+        "Let us make it.",
+        "Nothing is here yet.",
+        "A lighthouse. Who lives there?",
+    ]
+    assert conch.calls[4:] == [
+        "host:Hi",
+        "empty_space",
+        "new_game:adv-new",
+        "opening:game-9:some-voices",
+        "turn:a lighthouse",
+        "listening_pass",
+    ]
+    assert conch.played_as == ["weaver-1"]

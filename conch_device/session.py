@@ -1,8 +1,11 @@
 """One board, from waking up to hanging up.
 
-The first time the board listens, a new game starts in the first adventure
-Conch offers and its opening is spoken. From then on each line the player
-says is played, and the reply is spoken back.
+The same visit as on the website. The first time the board listens, the
+host receives the player in the lobby. She opens an adventure, or agrees to
+build a new one with them. At an adventure's door the narrator answers about
+it, picks who the player will be, and starts it. When the adventure ends the
+host receives the player again. Each line the player says is played, and the
+reply is spoken back.
 """
 
 import asyncio
@@ -38,13 +41,18 @@ from conch_device.board import (
 )
 from conch_device.commands import Command, Report, command
 from conch_device.conch import (
+    Builds,
     ConchError,
+    Decides,
+    Door,
     Effect,
     Ended,
     Guest,
     Opens,
     Part,
+    Picks,
     Place,
+    Space,
     Spoken,
     Starting,
     Unfinished,
@@ -123,14 +131,25 @@ class Game(Protocol):
 
     async def take(self, guest: Guest, save_id: str) -> None: ...
 
-    async def new_game(self, guest: Guest, adventure_id: str) -> str: ...
+    async def door(self, guest: Guest, adventure_id: str) -> Door: ...
+
+    async def empty_space(self, guest: Guest) -> Space: ...
+
+    async def new_game(
+        self, guest: Guest, adventure_id: str, character_id: str | None = None
+    ) -> str: ...
 
     def opening(
         self, guest: Guest, game_id: str, voice_provider: str, resumed: bool = False
     ) -> AsyncIterator[Part]: ...
 
     def turn(
-        self, guest: Guest, game_id: str, voice_provider: str, text: str
+        self,
+        guest: Guest,
+        game_id: str,
+        voice_provider: str,
+        text: str,
+        view: dict[str, Any] | None = None,
     ) -> AsyncIterator[Part]: ...
 
 
@@ -209,7 +228,12 @@ class BoardSession:
         self._talking = False
         self._talking_since = 0.0
         self._hushed = False
-        self._opened: str | None = None
+        # What the host asked for in her last answer: an adventure to open,
+        # or one to build.
+        self._next: Opens | Builds | None = None
+        # The door the player stands at, and what was decided there.
+        self._door: Door | None = None
+        self._decided: str | None = None
 
     async def start(self) -> None:
         """Answer the board at once, and get ready for the talk meanwhile:
@@ -295,10 +319,7 @@ class BoardSession:
 
     async def _play(self) -> None:
         try:
-            ready = await self.ready()
-            adventure_id = await self._with_host(ready)
-            if adventure_id:
-                await self._adventure(ready.guest, adventure_id, ready.voices)
+            await self._visit(await self.ready())
             await self._hang_up()
         except ConchError as error:
             logger.error("The game stopped: %s", error)
@@ -314,25 +335,73 @@ class BoardSession:
             logger.exception("The game stopped on a mistake in this server")
             await self._tell_and_hang_up(_WENT_WRONG)
 
-    async def _with_host(self, ready: Ready) -> str | None:
-        """Talk with the host in the lobby until she opens an adventure.
-        Returns it, or None when the player went quiet first."""
+    async def _visit(self, ready: Ready) -> None:
+        """From the host to an adventure and back to her, for as long as the
+        player keeps talking."""
+        while True:
+            asked = await self._with_host(ready)
+            if isinstance(asked, Opens):
+                still_here = await self._at_door(ready, asked.adventure_id)
+            elif isinstance(asked, Builds):
+                still_here = await self._build(ready, asked.idea)
+            else:
+                return
+            if not still_here:
+                return
+
+    async def _with_host(self, ready: Ready) -> Opens | Builds | None:
+        """Talk with the host in the lobby until she opens an adventure or
+        agrees to build one. Returns which, or None when the player went
+        quiet first."""
         guest, voices, lobby = ready.guest, ready.voices, ready.lobby
-        self._opened = None
+        self._next = None
         self._in_place(None)
         # Waking the board is a hello: she answers it, so she speaks first.
         over, _ = await self._say(self._conch.turn(guest, lobby, voices, _HELLO))
         if not over:
             await self._converse(guest, lobby, voices)
-        return self._opened
+        return self._next
 
-    async def _adventure(self, guest: Guest, adventure_id: str, voices: str) -> None:
-        """Play the adventure: the game the board left there, or a new one."""
-        saved = guest.saved_in(adventure_id)
-        self._in_place(None)  # the lobby's sound does not follow the player in
+    async def _at_door(self, ready: Ready, adventure_id: str) -> bool:
+        """Talk with the narrator at the adventure's door until he starts
+        it or sends the player back, then play it. Returns whether the
+        player is still there for the host: False once they went quiet."""
+        guest, voices, lobby = ready.guest, ready.voices, ready.lobby
+        door = self._door = await self._conch.door(guest, adventure_id)
+        self._decided = None
+        # The lobby's sound gives way to the adventure's own music here.
+        self._in_place(door.music)
+        try:
+            # Arriving is a hello: he answers it, so he speaks first.
+            over, _ = await self._say(
+                self._conch.turn(guest, lobby, voices, _HELLO, door.shown())
+            )
+            if not over:
+                await self._converse(guest, lobby, voices)
+            door = self._door
+        finally:
+            self._door = None
+        if self._decided is None:
+            return False
+        if self._decided == "back":
+            return True
+        saved = door.save_id if self._decided == "continue" else None
+        return await self._adventure(guest, adventure_id, voices, saved, door.picked)
+
+    async def _adventure(
+        self,
+        guest: Guest,
+        adventure_id: str,
+        voices: str,
+        saved: str | None,
+        character_id: str | None,
+    ) -> bool:
+        """Play the adventure: the game left there (``saved``), or a new one
+        as the character picked. Returns whether it was played to its end."""
+        self._in_place(None)  # the door's sound does not follow the player in
         if saved:
             await self._conch.take(guest, saved)
-        game_id = saved or await self._conch.new_game(guest, adventure_id)
+        game_id = saved or await self._conch.new_game(guest, adventure_id, character_id)
         if not saved:
             # The website sets a new game apart from the talk before it with
             # this sound. It lets the prologue come in over the sound's tail;
@@ -341,12 +410,28 @@ class BoardSession:
         over, _ = await self._say(
             self._conch.opening(guest, game_id, voices, resumed=bool(saved))
         )
-        if not over:
-            await self._converse(guest, game_id, voices)
+        return over or await self._converse(guest, game_id, voices)
 
-    async def _converse(self, guest: Guest, game_id: str, voices: str) -> None:
-        """Listen, play each finished line, speak the reply. Returns when the
-        adventure ends, the player goes quiet, or listening cannot go on."""
+    async def _build(self, ready: Ready, idea: str) -> bool:
+        """Open an empty space of the player's own and build in it with the
+        host: she greets them there, then hears what they asked her for in
+        the lobby. Returns whether that game came to an end."""
+        guest, voices = ready.guest, ready.voices
+        space = await self._conch.empty_space(guest)
+        game_id = await self._conch.new_game(
+            guest, space.adventure_id, space.character_id
+        )
+        self._in_place(None)
+        over, _ = await self._say(self._conch.opening(guest, game_id, voices))
+        if not over and idea:
+            over, _ = await self._say(self._conch.turn(guest, game_id, voices, idea))
+        return over or await self._converse(guest, game_id, voices)
+
+    async def _converse(self, guest: Guest, game_id: str, voices: str) -> bool:
+        """Listen, play each finished line, speak the reply. Returns True
+        when a reply ended the talk (the adventure is over, the host opened
+        something, the narrator decided at the door), False when the player
+        went quiet or listening cannot go on."""
         held = ""
         while True:
             ears = self._ears = await self._open_ears(
@@ -368,14 +453,16 @@ class BoardSession:
                         await self._show(await self._obey(asked_of_board))
                         continue
                     said = f"{held} {line.text}".strip()
+                    # At a door the line goes with the door, as it now is.
+                    view = self._door.shown() if self._door else None
                     over, held = await self._say(
-                        self._conch.turn(guest, game_id, voices, said)
+                        self._conch.turn(guest, game_id, voices, said, view)
                     )
                     if over:
-                        return
+                        return True
             except TimeoutError:
                 logger.info("No words for %s seconds", self._silence_seconds)
-                return
+                return False
             except (StopAsyncIteration, HearingError) as error:
                 # The speech service closes a session that sat idle, as one
                 # does through a long reply. One that heard nothing at all is
@@ -384,7 +471,7 @@ class BoardSession:
                     if isinstance(error, HearingError):
                         raise  # turned down before a word: say so on the board
                     logger.info("Listening ended with nothing heard")
-                    return
+                    return False
                 logger.info("Listening ended (%r): opening it again", error)
             finally:
                 self._ears = None
@@ -403,13 +490,20 @@ class BoardSession:
             async for part in parts:
                 if isinstance(part, Ended):
                     over = True
-                elif isinstance(part, Opens):
+                elif isinstance(part, (Opens, Builds)):
                     # The talk in the lobby is done: the adventure is next.
-                    self._opened = part.adventure_id
+                    self._next = part
+                    over = True
+                elif isinstance(part, Picks) and self._door:
+                    self._door = self._door.picking(part.character_id)
+                elif isinstance(part, Decides) and self._door:
+                    self._decided = part.action
                     over = True
                 elif isinstance(part, Unfinished):
                     held = part.text
-                elif isinstance(part, Place):
+                elif isinstance(part, Place) and not self._door:
+                    # At a door the place is the lobby still, but what
+                    # sounds there is the adventure's own music.
                     self._in_place(part.sound_url)
                 elif isinstance(part, Starting):
                     await self._begin_talking()
