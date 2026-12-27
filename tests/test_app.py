@@ -44,7 +44,9 @@ class FakeConch:
         replies: list[list] | None = None,
         saved: str | None = None,
         host: list[list] | None = None,
+        breaks: str | None = None,
     ) -> None:
+        self._breaks = breaks
         # What the host answers in the lobby, line by line. Unless a test
         # says otherwise she opens the first adventure at once.
         self._host = [[Opens("adv-1")]] if host is None else list(host)
@@ -60,6 +62,8 @@ class FakeConch:
         self.calls.append(call)
         if call.split(":")[0] == self._fails:
             raise ConchError(f"{call}: Conch answered 502")
+        if call.split(":")[0] == self._breaks:
+            raise KeyError("a mistake in this server, not a failure it planned for")
 
     async def sign_in(self, board: str | None = None) -> Guest:
         self._did("sign_in")
@@ -430,6 +434,18 @@ def test_a_long_silence_ends_the_session():
 )
 def test_the_board_is_told_and_hung_up_on_when_conch_fails_mid_game(step):
     client, _ = _app(FakeConch(fails=step), [], [])
+    with client.websocket_connect("/device/ws") as socket:
+        socket.send_json(HELLO)
+        socket.receive_json()
+        socket.send_json(LISTEN)
+        shown = _shown_until_hung_up(socket)
+    assert shown == ["Something went wrong. Please try again later."]
+
+
+def test_the_board_is_told_when_this_server_itself_slips():
+    """A mistake nobody planned for once left the board hanging, with no
+    word and no hang-up (seen in a test run, 2026-12-26)."""
+    client, _ = _app(FakeConch(breaks="new_game"), [], [])
     with client.websocket_connect("/device/ws") as socket:
         socket.send_json(HELLO)
         socket.receive_json()

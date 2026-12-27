@@ -271,6 +271,11 @@ class BoardSession:
             await self._tell_and_hang_up(_CANNOT_LISTEN)
         except RuntimeError:
             return  # the board is gone; nothing left to tell it
+        except Exception:
+            # A mistake of this server's own. Nobody awaits this task, so
+            # without this the board would be left hanging with no word.
+            logger.exception("The game stopped on a mistake in this server")
+            await self._tell_and_hang_up(_WENT_WRONG)
 
     async def _with_host(self, ready: Ready) -> str | None:
         """Talk with the host in the lobby until she opens an adventure.
