@@ -55,5 +55,5 @@ The page always shows white as the colour, whatever was set, so look at the boar
 ## 4. What cannot be changed without new firmware
 
 - **The wake words.** This build wakes on "Hi, ESP" and on a Chinese phrase. See [what we learned](notes-from-the-board.md) before trying to change them.
-- **The white screen and the face** shown while the board listens and speaks.
+- **The face** shown while the board listens and speaks. The white screen behind it is another matter: the server asks the board for its dark theme each time it connects.
 - **Hearing the player while the board speaks.** The board stops listening while it plays sound. Saying the wake words, or pressing BOOT, cuts it off.

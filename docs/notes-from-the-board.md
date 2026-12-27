@@ -20,7 +20,7 @@ Things that cost time to find out, so nobody has to find them out twice. All of 
 When it connects, the board is asked what it can do, and its answer is written to the server's log. On this board the list holds: its status (battery, volume, brightness), set the volume, set the brightness, set the screen's theme, take a photo, play music from its card, reminders, and going back into Wi-Fi setup.
 
 - **Tried and working:** setting the volume (`self.audio_speaker.set_volume`, with `volume` from 0 to 100).
-- **Built, not yet tried:** setting the brightness (`self.screen.set_brightness`) and reading the status (`self.get_device_status`).
+- **Built, not yet tried:** the dark screen (`self.screen.set_theme`, with `theme` as `light` or `dark`; the name of that one setting is our guess), setting the brightness (`self.screen.set_brightness`) and reading the status (`self.get_device_status`).
 - **It cannot show a picture sent to it.** Pictures on the screen come from the board's own storage only.
 
 ## Reaching the board over USB

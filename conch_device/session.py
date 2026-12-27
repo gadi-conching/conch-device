@@ -16,9 +16,11 @@ from typing import Any, Protocol
 
 from conch_device.background import BackgroundError
 from conch_device.board import (
+    DARK,
     FIRST_DO_ID,
     FRAME_MS,
     SET_BRIGHTNESS,
+    SET_THEME,
     SET_VOLUME,
     STATUS,
     abilities,
@@ -188,6 +190,7 @@ class BoardSession:
         # What the board was asked to do and has not answered yet.
         self._asked: dict[int, asyncio.Future[str | None]] = {}
         self._next_ask = FIRST_DO_ID
+        self._dark_ask: int | None = None
         # Whether to ask the board what it can do, for the log.
         self._curious = curious
         self._board = board
@@ -243,11 +246,16 @@ class BoardSession:
             names, more = can_do
             for name in names:
                 logger.info("The board can: %s", name)
+            if any(name.split(":")[0] == SET_THEME for name in names):
+                await self._go_dark()
             if more:
                 await self._link.send_json(ask_abilities(self._id, more))
             return
         answered = done(text)
-        if answered is not None:
+        if answered is not None and answered[0] == self._dark_ask:
+            if answered[1] is None:
+                logger.warning("The board would not go dark")
+        elif answered is not None:
             waiting = self._asked.pop(answered[0], None)
             if waiting and not waiting.done():
                 waiting.set_result(answered[1])
@@ -255,6 +263,14 @@ class BoardSession:
             self._hushed = True
         elif self._work is None and starts_listening(text):
             self._work = asyncio.create_task(self._play())
+
+    async def _go_dark(self) -> None:
+        """Ask for the dark screen. The board's own screen for listening and
+        speaking is white by default; nothing waits for its answer."""
+        self._dark_ask, self._next_ask = self._next_ask, self._next_ask + 1
+        await self._link.send_json(
+            do(self._id, self._dark_ask, SET_THEME, {"theme": DARK})
+        )
 
     async def on_sound(self, packet: bytes) -> None:
         """Sound from the board's microphone. Dropped until someone listens,

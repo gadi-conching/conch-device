@@ -27,6 +27,7 @@ Early. Started in December 2026. One real board so far: a Spotpear ESP32S3-MAX35
 - The sound of the place the game is in (rain, a crowd) goes quietly under each spoken line. The board plays one stream and stops playing while it listens, so the place is heard under the voice only.
 - When Conch, the speech service or this server fails, the board shows a line saying so before it is hung up on.
 - "Brighter", "dimmer" and "status".
+- A board that can change its screen's theme is asked for the dark one when it connects, so listening and speaking are not on a white screen.
 
 **Not done yet:** building an adventure by voice, picking who to play (the adventure's own first character is played), cutting in while the board speaks, the sound of a place during the player's own turn, and pairing a board to a Conch account.
 

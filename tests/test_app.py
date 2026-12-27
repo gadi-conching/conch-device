@@ -846,3 +846,54 @@ def test_a_game_still_begins_when_the_intro_sound_cannot_be_had():
     packets = _hear_a_game_begin(FakeConch(opening=[Spoken("Dawn.", CLIP)]), effects)
     assert effects.asked == [("intro", 1)]
     assert packets == len(mp3_to_packets(CLIP))
+
+
+def _board_lists(socket, hello: dict, names: list[str]) -> None:
+    """The board is asked who it is and what it can do, and lists ``names``."""
+    asks = socket.receive_json(), socket.receive_json()
+    assert [a["payload"]["method"] for a in asks] == ["initialize", "tools/list"]
+    result = {"tools": [{"name": name} for name in names]}
+    payload = {"jsonrpc": "2.0", "id": asks[1]["payload"]["id"], "result": result}
+    socket.send_json(
+        {"session_id": hello["session_id"], "type": "mcp", "payload": payload}
+    )
+
+
+def test_a_board_that_can_change_its_screen_is_asked_to_go_dark():
+    """Its own screen for listening and speaking is white, next to a black
+    standby picture (2026-12-27)."""
+    client, _ = _app(FakeConch(), [], [], curious=True)
+    with client.websocket_connect("/device/ws") as socket:
+        socket.send_json(HELLO)
+        hello = socket.receive_json()
+        _board_lists(socket, hello, ["self.screen.set_theme"])
+        asked = _board_does(socket, "true")
+    assert asked == {"name": "self.screen.set_theme", "arguments": {"theme": "dark"}}
+
+
+def test_a_board_that_will_not_go_dark_is_noted_and_played_with_anyway(caplog):
+    conch = FakeConch(host=[[Spoken("Hello!", CLIP)]])
+    client, _ = _app(conch, [], [], curious=True, silence=0.05)
+    with client.websocket_connect("/device/ws") as socket:
+        socket.send_json(HELLO)
+        hello = socket.receive_json()
+        _board_lists(socket, hello, ["self.screen.set_theme"])
+        ask = socket.receive_json()
+        refusal = {"jsonrpc": "2.0", "id": ask["payload"]["id"], "error": {"code": 1}}
+        socket.send_json({"type": "mcp", "payload": refusal})
+        socket.send_json(LISTEN)
+        _, packets = _spoken_until_stop(socket)
+    assert packets == len(mp3_to_packets(CLIP))
+    assert "The board would not go dark" in caplog.text
+
+
+def test_a_board_with_no_such_ability_is_not_asked_to_go_dark():
+    conch = FakeConch(host=[[Spoken("Hello!", CLIP)]])
+    client, _ = _app(conch, [], [], curious=True, silence=0.05)
+    with client.websocket_connect("/device/ws") as socket:
+        socket.send_json(HELLO)
+        hello = socket.receive_json()
+        _board_lists(socket, hello, ["self.audio_speaker.set_volume"])
+        socket.send_json(LISTEN)
+        shown, _ = _spoken_until_stop(socket)  # the next thing sent is speech
+    assert all(m.get("type") != "mcp" for m in shown)

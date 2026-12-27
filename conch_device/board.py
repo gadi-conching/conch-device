@@ -114,6 +114,9 @@ def abilities(text: str | bytes | None) -> tuple[tuple[str, ...], str] | None:
 STATUS = "self.get_device_status"
 SET_VOLUME = "self.audio_speaker.set_volume"
 SET_BRIGHTNESS = "self.screen.set_brightness"
+SET_THEME = "self.screen.set_theme"
+# The firmware's two screen themes are "light" and "dark".
+DARK = "dark"
 # Ids for things the board is asked to do start here, clear of the two above.
 FIRST_DO_ID = 100
 
