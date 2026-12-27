@@ -7,12 +7,14 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from conch_device.app import create_app
+from conch_device.background import BackgroundError
 from conch_device.conch import (
     ConchError,
     Effect,
     Ended,
     Guest,
     Opens,
+    Place,
     Spoken,
     Unfinished,
 )
@@ -20,7 +22,7 @@ from conch_device.config import Settings
 from conch_device.effects import EffectError
 from conch_device.hearing import Heard, HearingError
 from conch_device.identity import board_code
-from conch_device.voice import mp3_to_packets
+from conch_device.voice import mp3_to_packets, plain
 from tests.sounds import board_packets, mp3_clip
 
 HELLO = {"type": "hello", "version": 1, "transport": "websocket"}
@@ -126,6 +128,21 @@ class FakeEffects:
         return mp3_to_packets(CLIP) if kind == "pickup" else None
 
 
+RAIN = "https://sounds.example/rain.mp3"
+
+
+class FakeBackground:
+    def __init__(self, missing: bool = False) -> None:
+        self.asked: list[str] = []
+        self._missing = missing
+
+    async def bed(self, url: str) -> bytes:
+        self.asked.append(url)
+        if self._missing:
+            raise BackgroundError("the sound's address answered 404")
+        return plain(CLIP)
+
+
 class FakeEars:
     """Says each line once it has been sent that many pieces of sound.
     ``ends``: the speech service then closes the session, as it does when idle."""
@@ -172,6 +189,7 @@ def _app(
     sessions: list[FakeEars] | None = None,
     allowed: frozenset[str] | None = None,
     curious: bool = False,
+    background: FakeBackground | None = None,
 ):
     """``lines`` are said one after another, three pieces of sound apart.
     ``sessions`` instead gives the listening sessions to hand out, in order."""
@@ -200,6 +218,7 @@ def _app(
         sleep=_no_wait,
         curious=curious,
         board_answer_seconds=0.2,
+        background=background,
     )
     return TestClient(app), passes
 
@@ -752,3 +771,37 @@ def test_a_board_that_refuses_says_so():
     assert [m.get("text") for m in shown if m.get("text")] == [
         "The board did not answer."
     ]
+
+
+def _hear_the_opening(conch: FakeConch, background: FakeBackground) -> int:
+    client, _ = _app(conch, [], [], silence=0.05, background=background)
+    with client.websocket_connect("/device/ws") as socket:
+        socket.send_json(HELLO)
+        socket.receive_json()
+        socket.send_json(LISTEN)
+        _, packets = _spoken_until_stop(socket)
+    return packets
+
+
+def test_the_place_sounds_under_the_lines_spoken_in_it():
+    opening = [Place(RAIN), Spoken("Rain.", CLIP), Place(RAIN), Spoken("More.", CLIP)]
+    background = FakeBackground()
+    packets = _hear_the_opening(FakeConch(opening=opening), background)
+    assert background.asked == [RAIN, RAIN]  # asked for each line: it remembers
+    assert packets == 2 * len(mp3_to_packets(CLIP))
+
+
+def test_a_silent_place_and_a_host_with_no_place_ask_for_no_sound():
+    opening = [Place(RAIN), Place(None), Spoken("Quiet here.", CLIP)]
+    background = FakeBackground()
+    conch = FakeConch(opening=opening, host=[[Spoken("Hi!", CLIP), Opens("adv-1")]])
+    _hear_the_opening(conch, background)
+    assert background.asked == []
+
+
+def test_a_line_is_still_spoken_when_the_place_s_sound_cannot_be_had():
+    opening = [Place(RAIN), Spoken("Rain.", CLIP), Spoken("More.", CLIP)]
+    background = FakeBackground(missing=True)
+    packets = _hear_the_opening(FakeConch(opening=opening), background)
+    assert packets == 2 * len(mp3_to_packets(CLIP))
+    assert background.asked == [RAIN]  # not asked again for every line

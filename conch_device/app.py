@@ -5,6 +5,7 @@ import logging
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 
+from conch_device.background import Background
 from conch_device.conch import Conch
 from conch_device.config import Settings, load_settings
 from conch_device.effects import Effects
@@ -12,6 +13,7 @@ from conch_device.hearing import Ears
 from conch_device.identity import board_code
 from conch_device.session import (
     BOARD_ANSWER_SECONDS,
+    Beds,
     BoardSession,
     Game,
     OpenEars,
@@ -37,6 +39,7 @@ def create_app(
     sleep: Sleep = asyncio.sleep,
     curious: bool = True,
     board_answer_seconds: float = BOARD_ANSWER_SECONDS,
+    background: Beds | None = None,
 ) -> FastAPI:
     app = FastAPI(title="Conch Device", docs_url=None, redoc_url=None, openapi_url=None)
     add_settings_route(app, settings.time_zone)
@@ -65,6 +68,7 @@ def create_app(
             board=board,
             curious=curious,
             board_answer_seconds=board_answer_seconds,
+            background=background,
         )
         await session.start()
         try:
@@ -93,4 +97,5 @@ def app_from_environment() -> FastAPI:
         settings,
         Conch.at(settings.conch_api_url, settings.conch_secret),
         Effects.at(settings.conch_web_url),
+        background=Background.open(),
     )

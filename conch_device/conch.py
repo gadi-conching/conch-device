@@ -33,6 +33,25 @@ class ConchError(RuntimeError):
 
 
 @dataclass(frozen=True)
+class Place:
+    """Where the game now is: the address of the place's sound, or None for a
+    place that is silent."""
+
+    sound_url: str | None
+
+
+# The messages of a reply that say what the place sounds like.
+_TELLS_THE_PLACE = ("ambient", "sentence", "state")
+
+
+def _place(data: dict[str, Any]) -> Place:
+    url = data.get("ambient_url")
+    # Only "ambient" and "state" say whether to play; a sentence just does.
+    playing = data.get("ambient_action", "play") == "play"
+    return Place(url if isinstance(url, str) and url and playing else None)
+
+
+@dataclass(frozen=True)
 class Guest:
     access_token: str
     # The adventures this player is offered, in Conch's order.
@@ -89,7 +108,7 @@ class Ended:
     """The adventure is over."""
 
 
-Part = Starting | Spoken | Effect | Opens | Unfinished | Ended
+Part = Starting | Spoken | Effect | Opens | Unfinished | Ended | Place
 
 
 class Conch:
@@ -233,6 +252,8 @@ class Conch:
                 if response.status_code != 200:
                     raise ConchError(f"{step}: Conch answered {response.status_code}")
                 async for name, data in _events(response.aiter_lines()):
+                    if name in _TELLS_THE_PLACE and "ambient_url" in data:
+                        yield _place(data)
                     if name == "sentence" and isinstance(data.get("index"), int):
                         if not texts:
                             yield Starting()

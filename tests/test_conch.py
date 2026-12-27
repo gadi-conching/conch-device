@@ -11,6 +11,7 @@ from conch_device.conch import (
     Ended,
     Guest,
     Opens,
+    Place,
     Spoken,
     Starting,
     Unfinished,
@@ -176,6 +177,36 @@ async def test_a_plain_action_comes_as_a_sound_in_place_of_a_line():
     conch = _conch(lambda request: httpx.Response(200, text=stream))
     parts = [part async for part in conch.turn(GUEST, "g", "v", "take both")]
     assert parts == [Effect("pickup", 2), Effect("drop", 1)]
+
+
+async def test_the_sound_of_the_place_is_told_however_conch_sends_it():
+    stream = _events(
+        ("ambient", {"ambient_action": "play", "ambient_url": "https://s/hall.mp3"}),
+        ("sentence", {"text": "On.", "index": 0, "ambient_url": "https://s/yard.mp3"}),
+        ("state", {"ambient_url": "https://s/yard.mp3", "ambient_action": "play"}),
+        ("done", {}),
+    )
+    conch = _conch(lambda request: httpx.Response(200, text=stream))
+    parts = [part async for part in conch.turn(GUEST, "g", "v", "go on")]
+    assert parts == [
+        Place("https://s/hall.mp3"),
+        Place("https://s/yard.mp3"),
+        Starting(),
+        Place("https://s/yard.mp3"),
+    ]
+
+
+async def test_a_place_with_no_sound_is_told_as_silent():
+    stream = _events(("state", {"ambient_url": None, "ambient_action": None}))
+    conch = _conch(lambda request: httpx.Response(200, text=stream))
+    parts = [part async for part in conch.turn(GUEST, "g", "v", "go on")]
+    assert parts == [Place(None)]
+
+
+async def test_a_reply_that_says_nothing_of_the_place_leaves_it_be():
+    stream = _events(("state", {"updated_state": {}}), ("done", {}))
+    conch = _conch(lambda request: httpx.Response(200, text=stream))
+    assert [part async for part in conch.turn(GUEST, "g", "v", "wait")] == []
 
 
 async def test_a_sentence_the_player_did_not_finish_is_handed_back():

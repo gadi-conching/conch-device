@@ -14,6 +14,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from conch_device.background import BackgroundError
 from conch_device.board import (
     FIRST_DO_ID,
     FRAME_MS,
@@ -41,6 +42,7 @@ from conch_device.conch import (
     Guest,
     Opens,
     Part,
+    Place,
     Spoken,
     Starting,
     Unfinished,
@@ -49,12 +51,17 @@ from conch_device.effects import EffectError
 from conch_device.hearing import Heard, HearingError
 from conch_device.pacing import LEAD_SECONDS, STARTUP_SECONDS, Pacer
 from conch_device.sound import OpusToPcm
-from conch_device.voice import OUT_RATE, VoiceError, mp3_to_packets
+from conch_device.voice import OUT_RATE, VoiceError, mp3_to_packets, spoken_over
 
 logger = logging.getLogger(__name__)
 _TRY_AGAIN_LATER = 1013
 _HELLO = "Hi"
 _NOTICE_SECONDS = 4
+# How loud a place sounds under a voice, as a share of its own loudness.
+# Conch's own players play it at a quarter between lines and a twentieth
+# under a voice. The board only ever plays it under a voice, so it sits
+# between the two here. Chosen without hearing it: to be set by ear.
+PLACE_UNDER_VOICE = 0.15
 _SHOWN_SECONDS = 2
 # How long the board gets to answer when asked to do something.
 BOARD_ANSWER_SECONDS = 3.0
@@ -127,6 +134,12 @@ class Sounds(Protocol):
     async def packets(self, kind: str, count: int) -> tuple[bytes, ...] | None: ...
 
 
+class Beds(Protocol):
+    """The sounds of places, ready to go under a voice."""
+
+    async def bed(self, url: str) -> bytes: ...
+
+
 class Listener(Protocol):
     async def hear(self, pcm: bytes) -> None: ...
 
@@ -162,7 +175,13 @@ class BoardSession:
         board: str | None = None,
         curious: bool = True,
         board_answer_seconds: float = BOARD_ANSWER_SECONDS,
+        background: Beds | None = None,
     ) -> None:
+        # The sound of the place the game is in, and how far into it the
+        # last spoken line got: the next line takes it up from there.
+        self._background = background
+        self._place_sound: str | None = None
+        self._bed_at = 0
         self._board_answer_seconds = board_answer_seconds
         # What the board was asked to do and has not answered yet.
         self._asked: dict[int, asyncio.Future[str | None]] = {}
@@ -282,6 +301,7 @@ class BoardSession:
         Returns it, or None when the player went quiet first."""
         guest, voices, lobby = ready.guest, ready.voices, ready.lobby
         self._opened = None
+        self._in_place(None)
         # Waking the board is a hello: she answers it, so she speaks first.
         over, _ = await self._say(self._conch.turn(guest, lobby, voices, _HELLO))
         if not over:
@@ -291,6 +311,7 @@ class BoardSession:
     async def _adventure(self, guest: Guest, adventure_id: str, voices: str) -> None:
         """Play the adventure: the game the board left there, or a new one."""
         saved = guest.saved_in(adventure_id)
+        self._in_place(None)  # the lobby's sound does not follow the player in
         if saved:
             await self._conch.take(guest, saved)
         game_id = saved or await self._conch.new_game(guest, adventure_id)
@@ -365,6 +386,8 @@ class BoardSession:
                     over = True
                 elif isinstance(part, Unfinished):
                     held = part.text
+                elif isinstance(part, Place):
+                    self._in_place(part.sound_url)
                 elif isinstance(part, Starting):
                     await self._begin_talking()
                 elif isinstance(part, Spoken) and not self._hushed:
@@ -381,13 +404,35 @@ class BoardSession:
         return over, held
 
     async def _speak(self, spoken: Spoken) -> None:
+        bed = await self._bed()
         try:
             # Off the event loop: converting sound is slow work.
-            packets = await asyncio.to_thread(mp3_to_packets, spoken.mp3)
+            if bed:
+                packets, self._bed_at = await asyncio.to_thread(
+                    spoken_over, spoken.mp3, bed, self._bed_at, PLACE_UNDER_VOICE
+                )
+            else:
+                packets = await asyncio.to_thread(mp3_to_packets, spoken.mp3)
         except VoiceError as error:
             logger.error("A line was left unspoken: %s", error)
             return
         await self._send(packets, spoken.text)
+
+    def _in_place(self, sound_url: str | None) -> None:
+        if sound_url != self._place_sound:
+            self._place_sound, self._bed_at = sound_url, 0
+
+    async def _bed(self) -> bytes | None:
+        """The sound of the place the game is in, if it has one."""
+        if not self._background or not self._place_sound:
+            return None
+        try:
+            return await self._background.bed(self._place_sound)
+        except BackgroundError as error:
+            logger.error("A place is left without its sound: %s", error)
+            # The lines are spoken plain; it is not asked again for each one.
+            self._in_place(None)
+            return None
 
     async def _sound(self, effect: Effect) -> None:
         try:
