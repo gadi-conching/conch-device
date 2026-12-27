@@ -8,19 +8,35 @@ It is made for ESP32-S3 boards that run the stock open [XiaoZhi firmware](https:
 
 ## Status
 
-Early. Started in December 2026.
+Early. Started in December 2026. One real board so far: a Spotpear ESP32S3-MAX35-TV with its seller's firmware.
 
-- **Works today,** tried on one real board (a Spotpear ESP32S3-MAX35-TV with its factory firmware):
-  - An echo test. The board connects to this server with no sign-up code, and hears its own microphone played back.
-  - Listening. The board's speech is turned into text and shown on its screen.
-  - Playing. Waking the board starts an adventure and its opening is spoken in the game's voices. What the player says is played as a turn and the reply is spoken back.
-- **Built, not yet tried on a board:** the short sounds for picking up, dropping and using things.
-- **Built, not yet tried on a board:** a board is the same player every time, so waking it carries on the game it left. It is told apart by its hardware address and the id its firmware keeps, blended into one code; neither is sent to Conch. A board that sends only one of the two plays as a guest and starts over.
-- **Built, not yet tried on a board:** waking the board is a hello to Conch's host. She answers first, talks with the player about what to play, and the adventure she opens is played.
-- **Built, not yet tried on a board:** when Conch or the speech service fails, the board shows a line saying so before it is hung up on. On connecting, the board is asked what it can do and its answer is written to the log.
-- **Built, not yet tried on a board:** a few words are for the board itself and never reach the game: "louder", "quieter", "volume 50", "brighter", "dimmer", "brightness 30", "status". The board is answered the moment it connects, and signing in, the voice setting and the lobby are got ready meanwhile, side by side.
-- **Built, not yet tried on a board:** the sound of the place the game is in (rain, a crowd) goes quietly under each spoken line. The board plays one stream and stops playing while it listens, so the place is heard under the voice only, not in the player's turn.
-- **Not done yet:** building an adventure by voice, picking a character at an adventure's door (the adventure's own first one is played), cutting in, the sound of a place during the player's own turn.
+**Tried on that board, and working:**
+
+- An echo test: the board connects with no sign-up code and hears its own microphone played back.
+- Waking the board is a hello to Conch's host. She answers first and talks with the player about what to play. The adventure she opens is played, in the game's own voices, and each thing the player says is played as a turn.
+- A few words are for the board itself and never reach the game. "Volume up" was tried. See "Words for the board" below.
+- The board is answered the moment it connects, while signing in and the rest are got ready side by side.
+- Running on a public host, with a list of the boards that may play.
+- A standby screen of our own, set through the board's own page with no flashing ([board setup](docs/board-setup.md)).
+
+**Built, not yet tried on a board:**
+
+- A board is the same player every time, so waking it carries on the game it left, in any adventure. It is told apart by its hardware address and the id its firmware keeps, blended into one code. Neither is sent to Conch. A board that sends only one of the two plays as a guest and starts over.
+- The short sounds for picking up, dropping and using things.
+- A new game begins with the intro sound the website plays, then its prologue. A game carried on has none.
+- The sound of the place the game is in (rain, a crowd) goes quietly under each spoken line. The board plays one stream and stops playing while it listens, so the place is heard under the voice only.
+- When Conch, the speech service or this server fails, the board shows a line saying so before it is hung up on.
+- "Brighter", "dimmer" and "status".
+
+**Not done yet:** building an adventure by voice, picking who to play (the adventure's own first character is played), cutting in while the board speaks, the sound of a place during the player's own turn, and pairing a board to a Conch account.
+
+**Tried and failed:** changing the wake words. See [what we learned from the board](docs/notes-from-the-board.md).
+
+## More to read
+
+- [Setting up a board](docs/board-setup.md): pointing it at the server, letting it in, the standby screen.
+- [What we learned from the board](docs/notes-from-the-board.md): the things that cost time to find out.
+- [AGENTS.md](AGENTS.md): how the code is laid out and the rules for changing it, for coding agents and people.
 
 ## How the board finds this server
 
@@ -50,22 +66,31 @@ The echo server accepts any board that reaches it. Never run it on a public serv
 
 ## Playing
 
-Wake the board and an adventure starts. The board's speech goes to the same live speech-to-text session the Conch website uses, each finished line is played as a turn, and the reply is spoken in the game's own voices. The player is a guest: a new player each time, with no saved game.
+Wake the board and Conch's host says hello. Tell her what you feel like playing, and the adventure she opens begins. The board's speech goes to the same live speech-to-text session the Conch website uses, each finished line is played as a turn, and the reply is spoken in the game's own voices.
 
-This needs the hosted Conch backend, which is a separate, closed-source service. Six settings, all required:
+This needs the hosted Conch backend, which is a separate, closed-source service, and its secret. Six settings, all required. Copy `.env.example` to `.env` and fill it in:
 
 - `CONCH_API_URL`: the Conch backend's address.
-- `CONCH_WEB_URL`: the Conch website's address. The short sounds for picking up, dropping and using things are fetched from it.
+- `CONCH_WEB_URL`: the Conch website's address. The intro sound and the short sounds for picking up, dropping and using things are fetched from it.
 - `ALLOWED_BOARDS`: who may play. `any` lets every board in, which is only right on a private network. Otherwise the codes of the boards that may, separated by commas. A board that is turned away has its code printed, so it can be added.
 - `TIME_ZONE`: where the boards are, like `Europe/Paris`. The board sets the clock on its screen from this server, which may run in another part of the world.
-- `CONCH_PHONE_SECRET`: the secret Conch signs guests in with.
+- `CONCH_PHONE_SECRET`: the secret Conch signs players in with.
 - `LISTEN_SILENCE_SECONDS`: how long a board may say nothing before it is hung up on. Listening is paid for while it is open, so there is no default.
 
 ```
 uv run uvicorn --factory conch_device.app:app_from_environment --host 0.0.0.0 --port 8090 --env-file .env
 ```
 
-Anyone who can reach this server gets a guest, and listening and voice time on that Conch account. Until boards are paired to accounts, run it on a private network only.
+Anyone this server lets in plays, listens and is spoken to at the cost of whoever runs it. Boards are not paired to Conch accounts yet, so keep a list in `ALLOWED_BOARDS` unless the server is on a private network.
+
+## Words for the board
+
+Said alone, as a whole line, these are for the board and never reach the game. Inside a longer line they are part of the adventure.
+
+- "louder", "volume up", "turn it up"; "quieter", "softer", "volume down", "turn it down"
+- "volume 50", "volume to 50"
+- "brighter"; "dimmer", "darker"; "brightness 30"
+- "status", "battery"
 
 ## Tests
 
