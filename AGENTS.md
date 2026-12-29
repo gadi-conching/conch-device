@@ -32,7 +32,7 @@ One folder, `conch_device/`, one job per file.
 | `hearing.py` | Live speech to text |
 | `sound.py` | The board's sound into the plain sound speech-to-text takes |
 | `voice.py` | Conch's sound (MP3) into sound the board plays, and mixing two sounds |
-| `effects.py` | The intro sound and the short action sounds |
+| `effects.py` | Conch's sounds (intro, actions), by the list the website serves at `/api/sounds` |
 | `background.py` | The sound of a place, fetched and kept ready |
 | `pacing.py` | When to send the next packet of sound |
 | `echo.py`, `echo_app.py` | A stand-alone test server that plays a board's voice back |

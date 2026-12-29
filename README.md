@@ -23,14 +23,15 @@ Early. Started in December 2026. One real board so far: a Spotpear ESP32S3-MAX35
 **Built, not yet tried on a board:**
 
 - A board is the same player every time, so the game it left in an adventure is still there: at that adventure's door the narrator offers to carry on. It is told apart by its hardware address and the id its firmware keeps, blended into one code. Neither is sent to Conch. A board that sends only one of the two plays as a guest and starts over.
-- The short sounds for picking up, dropping and using things.
+- The short sounds for picking up, dropping and using things. The website keeps the list of Conch's sounds (`/api/sounds`), and the board plays any sound in it, so a new one needs no change here.
 - A new game begins with the intro sound the website plays, then its prologue. A game carried on has none.
-- The sound of the place the game is in (rain, a crowd) goes quietly under each spoken line. The board plays one stream and stops playing while it listens, so the place is heard under the voice only.
 - When Conch, the speech service or this server fails, the board shows a line saying so before it is hung up on.
 - "Brighter", "dimmer" and "status".
 - A board that can change its screen's theme is asked for the dark one when it connects, so listening and speaking are not on a white screen.
 
-**Not done yet:** cutting in while the board speaks, the sound of a place during the player's own turn, and pairing a board to a Conch account.
+**Not done yet:** cutting in while the board speaks, and pairing a board to a Conch account.
+
+**Turned off:** the sound of the place and the door's music. The board plays one stream and goes quiet while it listens, so the sound stopped and started with every line. The code that mixes it is still here (`conch_device/background.py`), unused.
 
 **Tried and failed:** changing the wake words. See [what we learned from the board](docs/notes-from-the-board.md).
 
@@ -73,7 +74,7 @@ Wake the board and Conch's host says hello. Tell her what you feel like playing,
 This needs the hosted Conch backend, which is a separate, closed-source service, and its secret. Six settings, all required. Copy `.env.example` to `.env` and fill it in:
 
 - `CONCH_API_URL`: the Conch backend's address.
-- `CONCH_WEB_URL`: the Conch website's address. The intro sound and the short sounds for picking up, dropping and using things are fetched from it.
+- `CONCH_WEB_URL`: the Conch website's address. The list of sounds (`/api/sounds`) and the sound files are fetched from it.
 - `ALLOWED_BOARDS`: who may play. `any` lets every board in, which is only right on a private network. Otherwise the codes of the boards that may, separated by commas. A board that is turned away has its code printed, so it can be added.
 - `TIME_ZONE`: where the boards are, like `Europe/Paris`. The board sets the clock on its screen from this server, which may run in another part of the world.
 - `CONCH_PHONE_SECRET`: the secret Conch signs players in with.

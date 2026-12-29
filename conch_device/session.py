@@ -486,8 +486,14 @@ class BoardSession:
         """
         self._hushed = False
         over, held = False, ""
+        # When the reply sounded and ended, so a stuck or slow turn shows in
+        # the log where it waited.
+        asked_at, first_sound, lines = time.monotonic(), None, 0
         try:
             async for part in parts:
+                if first_sound is None and isinstance(part, (Spoken, Effect)):
+                    first_sound = time.monotonic() - asked_at
+                lines += isinstance(part, Spoken)
                 if isinstance(part, Ended):
                     over = True
                 elif isinstance(part, (Opens, Builds)):
@@ -518,6 +524,12 @@ class BoardSession:
                     await self._sleep(self._pacer.left_to_play(time.monotonic()))
                 await self._link.send_json(speaking(self._id, "stop"))
                 self._talking = False
+            logger.info(
+                "Reply: first sound after %s, done after %.1f s, %d lines",
+                "none" if first_sound is None else f"{first_sound:.1f} s",
+                time.monotonic() - asked_at,
+                lines,
+            )
         return over, held
 
     async def _speak(self, spoken: Spoken) -> None:

@@ -2,10 +2,10 @@
 
 import asyncio
 import logging
+import time
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 
-from conch_device.background import Background
 from conch_device.conch import Conch
 from conch_device.config import Settings, load_settings
 from conch_device.effects import Effects
@@ -71,19 +71,21 @@ def create_app(
             background=background,
         )
         await session.start()
+        joined = time.monotonic()
         try:
             while True:
                 message = await socket.receive()
                 if message["type"] == "websocket.disconnect":
-                    return
+                    break
                 packet = message.get("bytes")
                 if packet is not None:
                     await session.on_sound(packet)
                 else:
                     await session.on_text(message.get("text"))
         except WebSocketDisconnect:
-            logger.info("Board left")
+            pass
         finally:
+            logger.info("Board left after %.0f s", time.monotonic() - joined)
             await session.close()
 
     return app
@@ -97,5 +99,9 @@ def app_from_environment() -> FastAPI:
         settings,
         Conch.at(settings.conch_api_url, settings.conch_secret),
         Effects.at(settings.conch_web_url),
-        background=Background.open(),
+        # No place sound or door music on a board: it plays one stream and
+        # goes quiet while it listens, so a sound under the voice stopped and
+        # started with every line (user, 2026-12-29). Only the short action
+        # sounds play.
+        background=None,
     )

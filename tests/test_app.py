@@ -1055,3 +1055,25 @@ def test_the_host_agreeing_to_build_opens_an_empty_space_and_says_the_idea_there
         "listening_pass",
     ]
     assert conch.played_as == ["weaver-1"]
+
+
+def test_a_reply_logs_how_long_it_took_to_sound_and_to_end(caplog):
+    caplog.set_level("INFO")
+    conch = FakeConch([Spoken("The door is shut.", CLIP), Spoken("Rain taps.", CLIP)])
+    client, _ = _app(conch, [], [])
+    with client.websocket_connect("/device/ws") as socket:
+        socket.send_json(HELLO)
+        socket.receive_json()
+        socket.send_json(LISTEN)
+        _spoken_until_stop(socket)
+    assert "Reply: first sound after" in caplog.text
+    assert "2 lines" in caplog.text
+
+
+def test_the_board_leaving_is_logged_with_how_long_it_stayed(caplog):
+    caplog.set_level("INFO")
+    client, _ = _app(FakeConch(), [], [])
+    with client.websocket_connect("/device/ws") as socket:
+        socket.send_json(HELLO)
+        socket.receive_json()
+    assert "Board left after" in caplog.text
